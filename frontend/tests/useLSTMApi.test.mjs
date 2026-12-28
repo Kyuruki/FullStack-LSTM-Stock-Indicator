@@ -65,7 +65,7 @@ function pending(path) {
   return requests.splice(i, 1)[0]
 }
 async function reply(path, body, status = 200) {
-  pending(path).resolve({ status, json: async () => body })
+  pending(path).resolve({ ok: status >= 200 && status < 300, status, json: async () => body })
   await settle()
 }
 async function fail(path) {
@@ -212,4 +212,209 @@ test('a late train reply for A does not start polling over B', async () => {
   await reply('/train?ticker=A', { status: 'started' })
   mock.timers.tick(2000)
   assert.deepEqual(requests.map((r) => r.path), ['/status?ticker=B'])
+})
+
+const A_SHOWN = { shown: 'A', status: 'complete', apiError: null, currentTicker: 'A' }
+const A_TRAINING = { shown: null, status: 'training', apiError: null, currentTicker: 'A' }
+
+async function startTraining(ticker) {
+  api.trainTicker(ticker)
+  await reply(`/train?ticker=${ticker}`, { status: 'started' })
+}
+async function failPoll(ticker) {
+  mock.timers.tick(2000)
+  await fail(`/status?ticker=${ticker}`)
+}
+/** No more requests are sent, however long the page stays open. */
+function assertQuiet() {
+  mock.timers.tick(60000)
+  assert.deepEqual(requests.map((r) => r.path), [])
+}
+
+test('training already complete at the first poll loads its scores once', async () => {
+  await startTraining('A')
+  await poll('A', { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+  assertQuiet()
+})
+
+test('background training complete at the first poll leaves B selected and stops', async () => {
+  await startTraining('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  await poll('A', { status: 'complete' })
+  assert.deepEqual(screen(), B_SHOWN)
+  assertQuiet()
+})
+
+test('a rejected retrain does not present the previous model as newly trained', async () => {
+  api.trainTicker('A')
+  await reply('/train?ticker=A', { detail: 'Training unavailable' }, 503)
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: 'Training unavailable', currentTicker: 'A' })
+  assertQuiet()
+})
+
+test('a late rejected train request for A leaves B selected', async () => {
+  api.trainTicker('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  await reply('/train?ticker=A', { detail: 'Training unavailable' }, 503)
+  assert.deepEqual(screen(), B_SHOWN)
+  assertQuiet()
+})
+
+for (const [name, blip] of [
+  ['network failure', () => failPoll('A')],
+  ['server error', async () => {
+    mock.timers.tick(2000)
+    await reply('/status?ticker=A', { detail: 'Internal Server Error' }, 500)
+  }],
+]) {
+  test(`training continues after a single ${name} while polling`, async () => {
+    await startTraining('A')
+    await blip()
+    assert.deepEqual(screen(), A_TRAINING)
+    // Only failures in a row count, so spread-out ones never add up
+    for (let i = 0; i < 4; i++) {
+      await poll('A', { status: 'training', progress: 50 })
+      await blip()
+      assert.deepEqual(screen(), A_TRAINING)
+    }
+    await poll('A', { status: 'complete' })
+    await reply('/predict?ticker=A', scores('A'))
+    assert.deepEqual(screen(), A_SHOWN)
+    assertQuiet() // in particular, no second /train
+  })
+
+  test(`repeated ${name}s stop polling with an error`, async () => {
+    await startTraining('A')
+    for (let i = 0; i < 3; i++) await blip()
+    assert.deepEqual(screen(), {
+      shown: null, status: 'error', apiError: 'Lost connection to backend during training', currentTicker: 'A',
+    })
+    assertQuiet()
+  })
+}
+
+test('background training of A losing its connection for good leaves B selected', async () => {
+  await startTraining('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  for (let i = 0; i < 3; i++) await failPoll('A')
+  assert.deepEqual(screen(), B_SHOWN)
+  assertQuiet()
+})
+
+test('a slow poll failing after the connection was given up keeps a reloaded prediction', async () => {
+  const slow = await trainWithSlowPoll()
+  for (let i = 0; i < 3; i++) await failPoll('A')
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A'))
+  slow.reject(new Error('network'))
+  await settle()
+  assert.deepEqual(screen(), A_SHOWN)
+})
+
+test('failed polls for A do not count against training of B', async () => {
+  await startTraining('A')
+  await failPoll('A')
+  await failPoll('A')
+  await startTraining('B')
+  await failPoll('B')
+  assert.deepEqual(screen(), { ...A_TRAINING, currentTicker: 'B' })
+})
+
+test('a backend that restarted and forgot the training ends it with an error', async () => {
+  await startTraining('A')
+  await poll('A', { status: 'training', progress: 50 })
+  await poll('A', { status: 'idle', progress: 0 })
+  assert.deepEqual(screen(), {
+    shown: null, status: 'error', apiError: 'Training was interrupted. The backend may have restarted.', currentTicker: 'A',
+  })
+  assertQuiet()
+})
+
+test('scores load even when the browser refuses the finished notification', async (t) => {
+  // Chrome on Android throws from the Notification constructor
+  class Notification { static permission = 'granted'; constructor() { throw new TypeError('Illegal constructor') } }
+  Object.assign(globalThis, { Notification, document: { hidden: true } })
+  window.Notification = Notification
+  t.after(() => { delete globalThis.Notification; delete globalThis.document })
+  await startTraining('A')
+  await poll('A', { status: 'training', progress: 50 })
+  await poll('A', { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+})
+
+const answer = async (request, body) => {
+  request.resolve({ ok: true, status: 200, json: async () => body })
+  await settle()
+}
+const LOST = {
+  shown: null, status: 'error', apiError: 'Lost connection to backend during training', currentTicker: 'A',
+}
+
+test('a slow poll failing after a newer healthy one is not counted as a lost connection', async () => {
+  const slow = await trainWithSlowPoll()
+  await poll('A', { status: 'training', progress: 60 })
+  slow.reject(new Error('network'))
+  await settle()
+  await failPoll('A')
+  await failPoll('A')
+  assert.deepEqual(screen(), A_TRAINING)
+  await failPoll('A')
+  assert.deepEqual(screen(), LOST)
+  assertQuiet()
+})
+
+test('a slow healthy poll does not clear newer failures', async () => {
+  const slow = await trainWithSlowPoll()
+  await failPoll('A')
+  await failPoll('A')
+  await answer(slow, { status: 'training', progress: 60 })
+  assert.deepEqual(screen(), A_TRAINING)
+  await failPoll('A')
+  assert.deepEqual(screen(), LOST)
+  assertQuiet()
+})
+
+test('a slow healthy poll clears the failures before it', async () => {
+  await startTraining('A')
+  await failPoll('A')
+  await failPoll('A')
+  mock.timers.tick(2000)
+  const slow = pending('/status?ticker=A')
+  mock.timers.tick(2000)
+  await answer(slow, { status: 'training', progress: 60 })
+  await fail('/status?ticker=A')
+  await failPoll('A')
+  assert.deepEqual(screen(), A_TRAINING)
+})
+
+test('a slow poll does not move progress backwards', async () => {
+  const slow = await trainWithSlowPoll()
+  await poll('A', { status: 'training', progress: 80 })
+  await answer(slow, { status: 'training', progress: 60 })
+  assert.equal(values[2], 80)
+})
+
+test('failures arriving newest first still end polling', async () => {
+  await startTraining('A')
+  mock.timers.tick(6000)
+  const polls = [1, 2, 3].map(() => pending('/status?ticker=A'))
+  for (const slow of polls.reverse()) slow.reject(new Error('network'))
+  await settle()
+  assert.deepEqual(screen(), LOST)
+  assertQuiet()
+})
+
+test('a slow poll can still report that training finished', async () => {
+  const slow = await trainWithSlowPoll()
+  await failPoll('A')
+  await answer(slow, { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+  assertQuiet()
 })

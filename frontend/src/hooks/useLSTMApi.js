@@ -4,6 +4,7 @@ import { useNotification } from './useNotification'
 
 const BASE_URL = 'http://localhost:8000'
 const POLL_INTERVAL = 2000
+const MAX_FAILED_POLLS = 3 // in a row, before giving up
 
 /**
  * Hook for all LSTM backend communication.
@@ -25,7 +26,6 @@ export function useLSTMApi() {
   const [currentTicker, setCurrentTicker] = useState(null)
 
   const pollRef        = useRef(null)
-  const wasTrainingRef = useRef(false)
   // Newest load or train request, and newest training. Replies can arrive out
   // of order, so only these may change what is shown for the selected ticker.
   const latestRef      = useRef(null)
@@ -94,8 +94,9 @@ export function useLSTMApi() {
       setCurrentTicker(ticker)
       stopPolling()
 
+      let res
       try {
-        await fetch(`${BASE_URL}/train?ticker=${encodeURIComponent(ticker)}`, {
+        res = await fetch(`${BASE_URL}/train?ticker=${encodeURIComponent(ticker)}`, {
           method: 'POST',
         })
       } catch {
@@ -104,9 +105,25 @@ export function useLSTMApi() {
         setStatus('idle')
         return
       }
+      if (!res.ok) {
+        // Nothing was started, so /status would describe an older training
+        const err = await res.json().catch(() => ({}))
+        if (latestRef.current !== request) return
+        setApiError(err.detail || 'Could not start training')
+        setStatus('error')
+        return
+      }
       if (trainingRef.current !== request) return
 
+      // The backend marks the ticker as training before it answers /train, so
+      // every status from here on belongs to this training.
+      // Slow polls can settle after newer ones, so count failures by the order
+      // the polls were sent: only those since the newest healthy poll matter.
+      let lastPoll = 0
+      let healthyPoll = 0
+      let failedPolls = []
       pollRef.current = setInterval(async () => {
+        const poll = ++lastPoll
         try {
           const res  = await fetch(
             `${BASE_URL}/status?ticker=${encodeURIComponent(ticker)}`,
@@ -115,25 +132,33 @@ export function useLSTMApi() {
           if (trainingRef.current !== request) return
 
           if (json.status === 'training') {
-            wasTrainingRef.current = true
+            if (poll < healthyPoll) return
+            healthyPoll = poll
+            failedPolls = failedPolls.filter((failed) => failed > poll)
             setProgress(json.progress ?? 0)
-          }
-          if (json.status === 'complete' && wasTrainingRef.current) {
-            wasTrainingRef.current = false
+          } else if (json.status === 'complete') {
             stopPolling()
             trainingRef.current = null // ignore polls still in flight
-            notify(ticker)
             if (isSelected()) loadTicker(ticker)
-          } else if (json.status === 'error') {
+            notify(ticker) // last, because some browsers throw here
+          } else if (json.status === 'error' || json.status === 'idle') {
             stopPolling()
             trainingRef.current = null
             if (!isSelected()) return
             setStatus('error')
-            setApiError(json.error_message || 'Training failed')
+            setApiError(json.status === 'idle'
+              ? 'Training was interrupted. The backend may have restarted.'
+              : json.error_message || 'Training failed')
+          } else {
+            throw new Error('Unexpected status reply')
           }
         } catch {
           if (trainingRef.current !== request) return
+          if (poll < healthyPoll) return
+          failedPolls.push(poll)
+          if (failedPolls.length < MAX_FAILED_POLLS) return // the next poll retries
           stopPolling()
+          trainingRef.current = null
           if (!isSelected()) return
           setApiError('Lost connection to backend during training')
           setStatus('error')

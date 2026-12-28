@@ -61,7 +61,7 @@ beforeEach(() => {
     if (pathname === '/predict' && !untrained) {
       return Response.json({ status: 'complete', actual: [10], last_known_close: 10 })
     }
-    return Response.json({ status: pathname === '/predict' ? 'untrained' : pathname === '/status' ? 'complete' : 'started' })
+    return Response.json({ status: pathname === '/predict' ? 'untrained' : pathname === '/status' ? (untrained ? 'idle' : 'complete') : 'started' })
   })
 })
 afterEach(() => {
@@ -193,7 +193,8 @@ test('opening chips, loading and typing never train', async () => {
     type('')
     await submit()
   }
-  assert.equal(requests.length, 6)
+  assert.equal(requests.filter((r) => r.startsWith('/predict')).length, 6)
+  assert.equal(requests.length, 9) // each of the 3 without a model asks once for its status
   assert.deepEqual(trained(), [])
 })
 

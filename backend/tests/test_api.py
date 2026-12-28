@@ -125,3 +125,30 @@ def test_status_returns_training_state(client):
     assert data["status"] == "training"
     assert data["progress"] == 42
     del training_state["TSLA"]
+
+
+def test_failed_download_does_not_only_blame_the_ticker(client, tmp_path):
+    """yfinance returns an empty table when Yahoo is unreachable as well as for
+    an unknown ticker, so both replies must leave room for either."""
+    import pandas as pd
+    import main
+
+    class InstantThread:
+        def __init__(self, target, daemon):
+            self.start = target
+
+    (tmp_path / "AAPL_model.pkl").touch()
+    with patch.dict(main.training_state, clear=True), \
+         patch("pipeline.WEIGHTS_DIR", str(tmp_path)), \
+         patch("pipeline.yf.download", return_value=pd.DataFrame()), \
+         patch("main.threading.Thread", InstantThread):
+        predict = client.get("/predict?ticker=AAPL")
+        client.post("/train?ticker=AAPL")
+        status = client.get("/status?ticker=AAPL").json()
+
+    expected = ("No price data received for AAPL. Check the spelling, or try "
+                "again later in case Yahoo Finance could not be reached.")
+    assert predict.status_code == 400
+    assert predict.json()["detail"] == expected
+    assert status["status"] == "error"
+    assert status["error_message"] == expected

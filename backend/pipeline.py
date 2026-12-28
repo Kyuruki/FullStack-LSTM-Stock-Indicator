@@ -26,6 +26,8 @@ from model import PredictionModel
 
 # ── Constants ────────────────────────────────────────────────────────────────
 SEQ_LENGTH = 120
+# Leaves two windows: one to train on and one held out
+MIN_TRAINING_PRICES = SEQ_LENGTH + 2
 EPOCHS = 1000
 LR = 0.001
 HIDDEN_DIM = 64
@@ -105,6 +107,12 @@ def load_model(ticker: str) -> tuple[dict, StandardScaler, str | None]:
 
 # ── Data ─────────────────────────────────────────────────────────────────────
 
+def no_data_message(ticker: str) -> str:
+    """yfinance does not say whether the ticker is unknown or Yahoo unreachable."""
+    return (f"No price data received for {ticker}. Check the spelling, or try "
+            "again later in case Yahoo Finance could not be reached.")
+
+
 def download_prices(ticker: str) -> tuple[np.ndarray, list[str]]:
     """Download close prices from yfinance. Returns (prices_array, date_strings).
 
@@ -112,8 +120,10 @@ def download_prices(ticker: str) -> tuple[np.ndarray, list[str]]:
     """
     df = yf.download(ticker, DATA_START, auto_adjust=True, progress=False)
     if df.empty:
-        raise ValueError(f"No data found for ticker {ticker}")
-    close = df["Close"].squeeze()  # handles multi-level columns in yfinance >= 0.2
+        raise ValueError(no_data_message(ticker))
+    close = df["Close"]
+    if close.ndim == 2:  # multi-level columns in yfinance >= 0.2
+        close = close.iloc[:, 0]
     close = close.dropna()
     dates = close.index.strftime("%Y-%m-%d").tolist()
     prices = close.values.reshape(-1, 1).astype(float)
@@ -180,11 +190,15 @@ def run_training(ticker: str, progress_callback=None) -> dict:
     """Full training pipeline. Returns metrics dict.
 
     progress_callback(pct: int) is called after each epoch with 0-100.
-    Raises ValueError if ticker data cannot be downloaded.
+    Raises ValueError if ticker data cannot be downloaded or is too short.
     """
     os.makedirs(WEIGHTS_DIR, exist_ok=True)
 
     prices, dates = download_prices(ticker)
+    if len(prices) < MIN_TRAINING_PRICES:
+        raise ValueError(
+            f"{ticker} has too few daily prices to train on: {len(prices)} since "
+            f"{DATA_START}, and at least {MIN_TRAINING_PRICES} are needed.")
     # Split first: the scaler may only see prices used for training.
     train_size = int(0.8 * (len(prices) - SEQ_LENGTH))
     train_end = held_out_start(train_size)

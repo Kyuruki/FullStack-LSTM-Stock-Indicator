@@ -504,3 +504,158 @@ test('results from before a finished retrain do not come back later', async () =
   await fail('/train?ticker=A')
   assert.equal(screen().shown, null)
 })
+
+/** Load A, retrain it, and load A again before the backend has answered the /train request. */
+async function reloadBeforeTrainReply() {
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A', 7))
+  api.trainTicker('A')
+  api.loadTicker('A')
+}
+
+for (const [name, finish, apiError] of [
+  ['fails', () => poll('A', { status: 'error', error_message: 'boom' }), 'Training failed: boom'],
+  ['fails without a reason', () => poll('A', { status: 'error' }), 'Training failed'],
+  // The training may have finished unseen, so these results may well be its new ones
+  ['loses its connection', async () => { for (let i = 0; i < 3; i++) await failPoll('A') }, 'Lost connection to backend during training'],
+]) {
+  test(`a training that ${name} after its ticker was loaded again keeps those results, not marked as earlier ones`, async () => {
+    await reloadBeforeTrainReply()
+    await reply('/predict?ticker=A', scores('A', 8))
+    await reply('/train?ticker=A', { status: 'started' })
+    await finish()
+    assert.deepEqual(screen(), { ...A_SHOWN, apiError })
+    assert.equal(values[0].test_rmse, 8)
+    assertQuiet()
+  })
+}
+
+test('a training that fails while its ticker is loading again does not end the loading', async () => {
+  await reloadBeforeTrainReply()
+  await reply('/train?ticker=A', { status: 'started' })
+  await poll('A', { status: 'error', error_message: 'boom' })
+  assert.deepEqual(screen(), { shown: null, status: 'loading', apiError: 'Training failed: boom', currentTicker: 'A' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), { ...A_SHOWN, apiError: 'Training failed: boom' })
+})
+
+test('a training that finishes after its ticker was loaded again shows its new results', async () => {
+  await reloadBeforeTrainReply()
+  await reply('/predict?ticker=A', scores('A', 7))
+  await reply('/train?ticker=A', { status: 'started' })
+  await poll('A', { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A', 8))
+  assert.deepEqual(screen(), A_SHOWN)
+  assert.equal(values[0].test_rmse, 8)
+})
+
+const NOT_LOADED = 'Training of A finished, but its results did not load. Load A to try again. '
+const OFFLINE = 'Cannot reach backend. Is it running on port 8000?'
+
+test('when the results of a finished training do not load, the page says so until they do', async () => {
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A', 7))
+  await startTraining('A')
+  await poll('A', { status: 'complete' })
+  await fail('/predict?ticker=A')
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: NOT_LOADED + OFFLINE, currentTicker: 'A' })
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { detail: 'No data found for ticker A' }, 400)
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: `${NOT_LOADED}No data found for ticker A`, currentTicker: 'A' })
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A', 8))
+  assert.deepEqual(screen(), A_SHOWN)
+  api.loadTicker('A') // these results have been seen, so this is an ordinary failure
+  await fail('/predict?ticker=A')
+  assert.equal(screen().apiError, OFFLINE)
+})
+
+test('a failed load of B does not claim that the finished training was of B', async () => {
+  await startTraining('A')
+  await poll('A', { status: 'complete' })
+  await fail('/predict?ticker=A')
+  api.loadTicker('B')
+  await fail('/predict?ticker=B')
+  assert.equal(screen().apiError, OFFLINE)
+})
+
+/** Train A for the first time, look at B, and open A again. */
+async function returnToTraining() {
+  await startTraining('A')
+  await poll('A', { status: 'training', progress: 50 })
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained' })
+}
+
+test('going back to a ticker in its first training shows the training, not that it has no model', async () => {
+  await returnToTraining()
+  assert.deepEqual(screen(), A_TRAINING)
+  assert.equal(values[2], 50)
+  await poll('A', { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+})
+
+test('a first training that fails after going back to it ends with its error', async () => {
+  await returnToTraining()
+  await poll('A', { status: 'error', error_message: 'boom' })
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: 'boom', currentTicker: 'A' })
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained' })
+  assert.equal(screen().status, 'untrained')
+})
+
+for (const [name, refuse] of [
+  ['rejected', () => reply('/train?ticker=A', { detail: 'Training unavailable' }, 503)],
+  ['lost', () => fail('/train?ticker=A')],
+]) {
+  test(`a train request ${name} while B is shown does not leave A looking like it is training`, async () => {
+    api.trainTicker('A')
+    api.loadTicker('B')
+    await refuse()
+    api.loadTicker('A')
+    await reply('/predict?ticker=A', { status: 'untrained' })
+    assert.equal(screen().status, 'untrained')
+  })
+}
+
+/** Finish a training of this ticker whose results then do not load. */
+async function finishUnloaded(ticker) {
+  await startTraining(ticker)
+  await poll(ticker, { status: 'complete' })
+  await fail(`/predict?ticker=${ticker}`)
+}
+
+test('a finished training is remembered when another one finishes, or a new one is refused', async () => {
+  await finishUnloaded('A')
+  await finishUnloaded('B')
+  api.loadTicker('A')
+  await fail('/predict?ticker=A')
+  assert.equal(screen().apiError, NOT_LOADED + OFFLINE)
+  api.trainTicker('A')
+  await reply('/train?ticker=A', { detail: 'Training unavailable' }, 503)
+  assert.equal(screen().apiError, 'Training unavailable')
+  api.loadTicker('A')
+  await fail('/predict?ticker=A')
+  assert.equal(screen().apiError, NOT_LOADED + OFFLINE)
+  await startTraining('A') // from here on the older training no longer matters
+  await poll('A', { status: 'error', error_message: 'boom' })
+  api.loadTicker('A')
+  await fail('/predict?ticker=A')
+  assert.equal(screen().apiError, OFFLINE)
+})
+
+for (const [name, refuse, reason] of [
+  ['refused', () => reply('/train?ticker=A', { detail: 'Training unavailable' }, 503), 'Training unavailable'],
+  ['lost', () => fail('/train?ticker=A'), OFFLINE],
+]) {
+  test(`a train request ${name} after its ticker was loaded again is reported beside those results`, async () => {
+    await reloadBeforeTrainReply()
+    await reply('/predict?ticker=A', scores('A', 8))
+    await refuse()
+    assert.deepEqual(screen(), { ...A_SHOWN, apiError: `The training request failed. ${reason}` })
+    assert.equal(values[0].test_rmse, 8)
+  })
+}

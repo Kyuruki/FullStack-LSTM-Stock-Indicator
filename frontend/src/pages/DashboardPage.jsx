@@ -16,7 +16,7 @@ import { priceDecimals } from '../utils/priceDecimals'
 export default function DashboardPage() {
   const {
     data, status, progress, apiError,
-    currentTicker, loadTicker, trainTicker,
+    currentTicker, unreadable, loadTicker, trainTicker,
   } = useLSTMApi()
 
   const { items, addRecent, pin, unpin, remove } = useWatchlist()
@@ -140,9 +140,14 @@ export default function DashboardPage() {
                 marginTop:     16,
               }}
             >
-              No model found for this ticker —{' '}
-              <strong>Train Model</strong> to get started.
-              Training takes 1–3 minutes.
+              {unreadable ? `The saved model for ${currentTicker} could not be read` : 'No model found for this ticker'}
+              {/* With another ticker typed, training would not replace this model */}
+              {unreadable && trainsOther ? '.' : (
+                <>
+                  {' '}— <strong>Train Model</strong> {unreadable ? 'to replace it' : 'to get started'}.
+                  Training takes 1–3 minutes.
+                </>
+              )}
             </p>
           )}
 

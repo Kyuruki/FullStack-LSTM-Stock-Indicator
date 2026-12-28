@@ -46,6 +46,14 @@ for (const [status, state] of [['training', { progress: 40 }], ['complete', { da
   })
 }
 
+test('a saved model that cannot be read is not called missing, and training is offered', () => {
+  const page = render({ status: 'untrained', unreadable: true })
+  assert.match(page, /The saved model for TEST could not be read/)
+  assert.match(page, /<strong>Train Model<\/strong> to replace it/)
+  assert.doesNotMatch(page, /No model found/)
+  assert.match(render({ status: 'untrained', unreadable: false }), /No model found/)
+})
+
 test('the start page names no ticker', () => {
   assert.doesNotMatch(render({ status: 'idle' }), /TEST/)
 })

@@ -368,6 +368,93 @@ def test_damaged_model_counts_as_untrained(tiny_pipeline):
     assert (reply.status_code, reply.json()) == (200, {"status": "untrained"})
 
 
+def _newer_layout(folder):
+    """A model with other layer sizes, as another version could have saved."""
+    import pipeline
+    _, scaler, train_end = pipeline.load_model("SYNTH")
+    pipeline.save_model("SYNTH", pipeline.PredictionModel(1, 8, 2, 1), scaler, train_end)
+
+
+def _without_scaler(folder):
+    path = folder / "SYNTH_model.pkl"
+    saved = pickle.loads(path.read_bytes())
+    del saved["scaler"]
+    path.write_bytes(pickle.dumps(saved))
+
+
+def _half_written(name):
+    def damage(folder):
+        whole = (folder / name).read_bytes()
+        (folder / name).write_bytes(whole[:len(whole) // 2])
+    return damage
+
+
+@pytest.mark.parametrize("legacy,damage", [
+    (False, _half_written("SYNTH_model.pkl")),
+    (False, lambda folder: (folder / "SYNTH_model.pkl").write_bytes(b"")),
+    (False, lambda folder: (folder / "SYNTH_model.pkl").write_bytes(b"not a model")),
+    (False, _without_scaler),
+    (False, _newer_layout),
+    (True, _half_written("SYNTH.pt")),
+    (True, _half_written("SYNTH_scaler.pkl")),
+    (True, lambda folder: (folder / "SYNTH_scaler.pkl").unlink()),
+], ids=["half", "empty", "garbage", "no-scaler", "other-version",
+        "older-half-weights", "older-half-scaler", "older-no-scaler"])
+def test_unreadable_model_is_told_apart_and_training_again_repairs_it(
+        tiny_pipeline, legacy, damage):
+    """The page said "No model found", as if the ticker had never been trained."""
+    from fastapi.testclient import TestClient
+    from main import app
+    from pipeline import run_training
+    prices, dates = _synthetic_series()
+    if legacy:
+        _save_legacy(tiny_pipeline, prices)
+    else:
+        _train(prices, dates)
+    damage(tiny_pipeline)
+
+    client = TestClient(app)
+    with patch("pipeline.yf.download", return_value=_yahoo_table(prices)):
+        reply = client.get("/predict?ticker=SYNTH")
+        run_training("SYNTH")
+        repaired = client.get("/predict?ticker=SYNTH")
+
+    assert (reply.status_code, reply.json()) == (
+        200, {"status": "untrained", "unreadable": True})
+    assert repaired.json()["status"] == "complete"
+    assert len(repaired.json()["forecast"]) == 7
+
+
+def test_older_model_without_scaler_is_said_before_asking_for_prices(tiny_pipeline):
+    """Else a price error hides it, and the page doesn't look for a running training."""
+    from pipeline import UnreadableModelError, run_predict
+    _save_legacy(tiny_pipeline, _synthetic_series()[0])
+    (tiny_pipeline / "SYNTH_scaler.pkl").unlink()
+
+    with patch("pipeline.yf.download") as download, pytest.raises(UnreadableModelError):
+        run_predict("SYNTH")
+    download.assert_not_called()
+
+
+def test_model_file_in_use_is_not_called_unreadable(tiny_pipeline):
+    """The model may be fine, so the page must not advise replacing it."""
+    from fastapi.testclient import TestClient
+    from main import app
+    from pipeline import run_training
+    prices, _ = _synthetic_series()
+
+    client = TestClient(app, raise_server_exceptions=False)
+    with patch("pipeline.yf.download", return_value=_yahoo_table(prices)):
+        run_training("SYNTH")
+        with patch("pipeline.open", side_effect=PermissionError("in use"), create=True):
+            reply = client.get("/predict?ticker=SYNTH")
+        again = client.get("/predict?ticker=SYNTH")
+
+    assert reply.status_code == 500
+    assert "in use" not in reply.text
+    assert again.json()["status"] == "complete"
+
+
 def test_blank_prices_count_as_no_price_data(tiny_pipeline):
     """Rows without a price say the same as no rows, for loading and training."""
     from fastapi.testclient import TestClient

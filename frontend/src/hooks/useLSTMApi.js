@@ -65,6 +65,7 @@ async function askStatus(ticker, isWanted, onAsk = () => {}) {
  *                  wrong with a training that was still running when this ticker was loaded again,
  *                  or that ended while another ticker was shown
  *   currentTicker — string or null (last ticker passed to loadTicker)
+ *   unreadable   — with status "untrained", true if there is a saved model that cannot be read
  *   loadTicker   — async (ticker) => bool (false = network or server error, or invalid ticker)
  *                  Also follows a first training that another tab, or this page before a reload, started
  *   trainTicker  — async (ticker) => true if the backend is known to have started the training
@@ -75,6 +76,7 @@ export function useLSTMApi() {
   const [progress,     setProgress]     = useState(0)
   const [apiError,     setApiError]     = useState(null)
   const [currentTicker, setCurrentTicker] = useState(null)
+  const [unreadable,   setUnreadable]   = useState(false)
 
   // Newest load or train request, and the newest training of each ticker until it ends.
   // Replies can arrive out of order, so only these may change what is shown for the
@@ -244,6 +246,7 @@ export function useLSTMApi() {
         setProgress(training.progress)
         setStatus('training')
       } else if (json.status === 'untrained') {
+        setUnreadable(json.unreadable === true)
         setStatus('untrained')
         if (!isRepeat) findTraining(request)
       } else {
@@ -342,6 +345,7 @@ export function useLSTMApi() {
     progress,
     apiError,
     currentTicker,
+    unreadable,
     loadTicker,
     trainTicker,
   }

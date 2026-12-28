@@ -107,6 +107,10 @@ def load_model(ticker: str) -> tuple[dict, StandardScaler, str | None]:
 
 # ── Data ─────────────────────────────────────────────────────────────────────
 
+class PriceDataError(ValueError):
+    """No or too few prices. Its message is written for the person using the page."""
+
+
 def no_data_message(ticker: str) -> str:
     """yfinance does not say whether the ticker is unknown or Yahoo unreachable."""
     return (f"No price data received for {ticker}. Check the spelling, or try "
@@ -120,11 +124,13 @@ def download_prices(ticker: str) -> tuple[np.ndarray, list[str]]:
     """
     df = yf.download(ticker, DATA_START, auto_adjust=True, progress=False)
     if df.empty:
-        raise ValueError(no_data_message(ticker))
+        raise PriceDataError(no_data_message(ticker))
     close = df["Close"]
     if close.ndim == 2:  # multi-level columns in yfinance >= 0.2
         close = close.iloc[:, 0]
     close = close.dropna()
+    if close.empty:
+        raise PriceDataError(no_data_message(ticker))
     dates = close.index.strftime("%Y-%m-%d").tolist()
     prices = close.values.reshape(-1, 1).astype(float)
     return prices, dates
@@ -196,7 +202,7 @@ def run_training(ticker: str, progress_callback=None) -> dict:
 
     prices, dates = download_prices(ticker)
     if len(prices) < MIN_TRAINING_PRICES:
-        raise ValueError(
+        raise PriceDataError(
             f"{ticker} has too few daily prices to train on: {len(prices)} since "
             f"{DATA_START}, and at least {MIN_TRAINING_PRICES} are needed.")
     # Split first: the scaler may only see prices used for training.
@@ -251,13 +257,19 @@ def run_predict(ticker: str) -> dict | None:
     """Load cached weights and run inference + 7-session forecast.
 
     Returns None if weights are missing/corrupt (treat as untrained).
-    Raises ValueError if ticker data cannot be downloaded (invalid ticker).
+    Raises PriceDataError if ticker data cannot be downloaded (invalid ticker)
+    or is too short.
     """
     if not is_trained(ticker):
         return None
 
     try:
         prices, dates = download_prices(ticker)
+        if len(prices) < MIN_TRAINING_PRICES:
+            raise PriceDataError(
+                f"{ticker} has too few daily prices to predict from: {len(prices)} "
+                f"since {DATA_START}, and at least {MIN_TRAINING_PRICES} are needed. "
+                "Try again later in case Yahoo Finance sent only some of them.")
 
         weights, scaler, saved_train_end = load_model(ticker)
         legacy = saved_train_end is None
@@ -272,7 +284,12 @@ def run_predict(ticker: str) -> dict | None:
         else:
             # Keep the boundary used in training, even if the history has grown
             train_size = bisect_right(dates, saved_train_end) - (SEQ_LENGTH - 1)
-            if not 0 < train_size < len(seqs):
+            if train_size < 1:
+                raise PriceDataError(
+                    f"Older daily prices of {ticker} are missing: only {len(prices)} were "
+                    f"received, from {dates[0]} on. Try again later in case Yahoo Finance "
+                    "sent only some of them.")
+            if train_size >= len(seqs):
                 raise RuntimeError("no held-out prices after the training period")
 
         # Test set inference
@@ -340,8 +357,8 @@ def run_predict(ticker: str) -> dict | None:
             "forecast": forecast,
         }
 
-    except ValueError:
-        # Invalid ticker — let caller handle as HTTP 400
+    except PriceDataError:
+        # No or too few prices — let caller handle as HTTP 400
         raise
     except Exception as exc:
         # Corrupt or missing weights at inference time → treat as untrained

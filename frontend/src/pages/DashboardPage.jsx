@@ -107,7 +107,7 @@ export default function DashboardPage() {
         {apiError && (
           <p
             className="over-lines"
-            style={{ width: 'fit-content', color: 'var(--error)', fontSize: 11, letterSpacing: '0.04em', marginTop: 16, marginBottom: 0, overflowWrap: 'anywhere' }}
+            style={{ width: 'fit-content', color: 'var(--error)', fontSize: 13, letterSpacing: '0.04em', marginTop: 16, marginBottom: 0, overflowWrap: 'anywhere' }}
           >
             {apiError}
           </p>

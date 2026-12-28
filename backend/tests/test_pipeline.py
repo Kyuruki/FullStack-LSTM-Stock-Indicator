@@ -308,3 +308,78 @@ def test_shortest_accepted_history_trains_and_predicts(tiny_pipeline):
     assert np.isfinite([metrics["train_rmse"], metrics["test_rmse"]]).all()
     assert len(result["actual"]) == 1
     assert len(result["forecast"]) == 7
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("n", [1, 2, 119, 120, 121])
+def test_trained_ticker_with_too_few_prices_is_told_so(tiny_pipeline, n, legacy):
+    """Not "no price data", and not "untrained", which asks for a useless training."""
+    from fastapi.testclient import TestClient
+    from main import app
+    prices, dates = _synthetic_series()
+    if legacy:
+        _save_legacy(tiny_pipeline, prices)
+    else:
+        _train(prices, dates)
+
+    with patch("pipeline.yf.download", return_value=_yahoo_table(prices[:n])):
+        reply = TestClient(app).get("/predict?ticker=SYNTH")
+
+    assert reply.status_code == 400
+    assert reply.json()["detail"] == (
+        f"SYNTH has too few daily prices to predict from: {n} since 2020-01-01, "
+        "and at least 122 are needed. Try again later in case Yahoo Finance sent "
+        "only some of them.")
+
+
+def test_trained_ticker_whose_older_prices_are_missing_is_told_so(tiny_pipeline):
+    """The newest prices alone don't reach back to before the held-out ones."""
+    from fastapi.testclient import TestClient
+    from main import app
+    prices, dates = _synthetic_series()
+    _train(prices, dates)
+
+    with patch("pipeline.yf.download", return_value=_yahoo_table(prices).iloc[-122:]):
+        reply = TestClient(app).get("/predict?ticker=SYNTH")
+
+    assert reply.status_code == 400
+    assert reply.json()["detail"] == (
+        "Older daily prices of SYNTH are missing: only 122 were received, from "
+        f"{_yahoo_table(prices).index[-122]:%Y-%m-%d} on. Try again later in case "
+        "Yahoo Finance sent only some of them.")
+
+
+def test_damaged_model_counts_as_untrained(tiny_pipeline):
+    """Not an error with a library's own words: training again repairs it."""
+    from fastapi.testclient import TestClient
+    from main import app
+    import pipeline
+    prices, dates = _synthetic_series()
+    _train(prices, dates)
+    weights, _, train_end = pipeline.load_model("SYNTH")
+    model = pipeline.PredictionModel(1, pipeline.HIDDEN_DIM, pipeline.NUM_LAYERS, 1)
+    model.load_state_dict(weights)
+    pipeline.save_model("SYNTH", model, StandardScaler(), train_end)  # never fitted
+
+    with patch("pipeline.yf.download", return_value=_yahoo_table(prices)):
+        reply = TestClient(app).get("/predict?ticker=SYNTH")
+
+    assert (reply.status_code, reply.json()) == (200, {"status": "untrained"})
+
+
+def test_blank_prices_count_as_no_price_data(tiny_pipeline):
+    """Rows without a price say the same as no rows, for loading and training."""
+    from fastapi.testclient import TestClient
+    from main import app
+    from pipeline import no_data_message, run_training
+    prices, dates = _synthetic_series()
+    _train(prices, dates)
+
+    with patch("pipeline.yf.download", return_value=_yahoo_table(np.full(130, np.nan))):
+        reply = TestClient(app).get("/predict?ticker=SYNTH")
+        with pytest.raises(ValueError) as error:
+            run_training("SYNTH")
+
+    assert reply.status_code == 400
+    assert reply.json()["detail"] == no_data_message("SYNTH")
+    assert str(error.value) == no_data_message("SYNTH")

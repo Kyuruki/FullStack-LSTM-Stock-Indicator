@@ -13,6 +13,7 @@ def _sessions(last, n, weekmask="1111100"):
 
 
 DAILY = "1111111"
+SUN_TO_THU = "1111001"
 
 STOCK_CASES = {
     "friday": ("2024-03-08", [
@@ -66,6 +67,23 @@ def test_one_special_weekend_session_does_not_make_a_stock_daily():
     assert next_session_dates(history, 2) == ["2024-03-04", "2024-03-05"]
     history += ["2024-03-04", "2024-03-05", "2024-03-06", "2024-03-07", "2024-03-08"]
     assert next_session_dates(history, 2) == ["2024-03-11", "2024-03-12"]
+
+
+@pytest.mark.parametrize("last, expected", [
+    ("2024-03-06", ["2024-03-07", "2024-03-10", "2024-03-11"]),  # Wednesday
+    ("2024-03-07", ["2024-03-10", "2024-03-11", "2024-03-12"]),  # Thursday
+])
+def test_sunday_to_thursday_market_skips_friday_and_saturday(last, expected):
+    """Such as Saudi Arabia. Sunday prices do not mean it trades every day."""
+    from forecast_dates import next_session_dates
+    assert next_session_dates(_sessions(last, 300, SUN_TO_THU), 3) == expected
+
+
+def test_market_that_changed_its_trading_week_follows_the_new_one():
+    """Tel Aviv moved from Sunday-Thursday to Monday-Friday in January 2026."""
+    from forecast_dates import next_session_dates
+    history = _sessions("2026-01-01", 1500, SUN_TO_THU) + _sessions("2026-06-05", 110)
+    assert next_session_dates(history, 2) == ["2026-06-08", "2026-06-09"]
 
 
 # ── run_predict (synthetic prices, fake model, no download) ──────────────────

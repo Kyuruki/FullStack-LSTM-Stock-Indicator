@@ -1,6 +1,7 @@
 // Draws the real dashboard in an installed Chrome or Edge (headless) with made-up API
 // replies, and checks that its text can be read over the animated lines, that nothing
-// overlaps or jumps when training starts and ends, and what a screen reader is told.
+// overlaps or jumps when training starts and ends, what a screen reader is told, and where
+// the keyboard focus goes.
 // Run from frontend/: node --test tests/readable.test.mjs
 // Set CHROME_PATH if the browser is not in a standard location.
 import { describe, test, before, after } from 'node:test'
@@ -95,21 +96,23 @@ const PREDICTION = {
 }
 
 // Runs in the page before the app. `backend` says how each made-up reply behaves.
-function instrument(theme, prediction) {
+function instrument(theme, prediction, watchlist) {
   localStorage.setItem('theme', theme)
-  localStorage.setItem('watchlist', JSON.stringify({ pinned: ['AAPL'], recents: ['NVDA'] }))
+  localStorage.setItem('watchlist', JSON.stringify(watchlist))
   window.backend = { predict: prediction, offline: false, status: 'training', hold: false }
+  window.requests = []
   window.fetch = async (address) => {
-    const path = new URL(address).pathname
-    if (window.backend.offline) throw new TypeError('Failed to fetch')
+    const { pathname: path, searchParams } = new URL(address)
+    if (path !== '/status') window.requests.push(`${path} ${searchParams.get('ticker')}`)
     while (window.backend.hold && path === '/predict') await new Promise((r) => setTimeout(r, 20))
+    if (window.backend.offline) throw new TypeError('Failed to fetch')
     return new Response(JSON.stringify(path === '/predict' ? window.backend.predict
       : path === '/status' ? { status: window.backend.status, progress: 40 } : { status: 'started' }))
   }
 }
 
 /** Opens the dashboard at `width` and returns what is needed to use and look at it. */
-async function open(t, width, theme = 'dark') {
+async function open(t, width, theme = 'dark', watchlist = { pinned: ['AAPL'], recents: ['NVDA'] }) {
   const { browserContextId } = await send('Target.createBrowserContext')
   t.after(() => send('Target.disposeBrowserContext', { browserContextId }))
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
@@ -133,7 +136,7 @@ async function open(t, width, theme = 'dark') {
   await page('Emulation.setDeviceMetricsOverride', { width, height: 1700, deviceScaleFactor: 1, mobile: true })
   await page('Page.enable')
   await page('Page.addScriptToEvaluateOnNewDocument', {
-    source: `(${instrument})(${JSON.stringify(theme)}, ${JSON.stringify(PREDICTION)})`,
+    source: `(${instrument})(${JSON.stringify(theme)}, ${JSON.stringify(PREDICTION)}, ${JSON.stringify(watchlist)})`,
   })
   await page('Page.navigate', { url })
   await waitFor(`!!document.querySelector('main input')`, 'app did not load')
@@ -149,9 +152,19 @@ async function open(t, width, theme = 'dark') {
     await evaluate(`document.querySelector('main input').select()`)
     await page('Input.insertText', { text })
   }
+  // A real key press. More `presses` are the repeats sent while the key is held down.
+  const enter = async (presses = 1) => {
+    await page('Emulation.setFocusEmulationEnabled', { enabled: true }) // other tests have pages open too
+    const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+    for (let i = 0; i < presses; i++) {
+      await page('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', autoRepeat: i > 0, ...key })
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    await page('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+  }
   const shows = (text) => waitFor(`document.querySelector('main').innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`, `the page does not show "${text}"`)
   const backend = (changes) => evaluate(`void Object.assign(window.backend, ${JSON.stringify(changes)})`)
-  return { page, evaluate, waitFor, press, type, shows, backend }
+  return { page, evaluate, waitFor, press, type, enter, shows, backend }
 }
 
 // Each screen the dashboard can show, and how a person gets there
@@ -228,6 +241,20 @@ async function readFlood(png) {
   return { texts: things.length, covered: [...new Set(covered)], share: flooded(0, 0, image.width, image.height) / image.width / image.height }
 }
 
+// How much the text of an element stands out from the page
+const contrastOf = (element) => `(() => {
+  const light = (color) => {
+    const [r, g, b] = color.match(/[\\d.]+/g).map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+  }
+  const pair = [light(getComputedStyle(${element}).color), light(getComputedStyle(document.body).backgroundColor)]
+  return Math.max(...pair) / Math.min(...pair)
+})()`
+
+// What has the keyboard focus, and a way to give it to a button
+const FOCUSED = `(document.activeElement.ariaLabel || document.activeElement.textContent)`
+const mainButton = (name) => `[...document.querySelectorAll('main button')].find((b) => (b.ariaLabel || b.textContent) === '${name}')`
+
 describe('dashboard', { concurrency: 4 }, () => {
   for (const theme of ['dark', 'light']) {
     for (const width of [320, 390, 450, 1280]) {
@@ -246,6 +273,14 @@ describe('dashboard', { concurrency: 4 }, () => {
       }
     }
 
+    test(`the star and × of a ticker chip stand out from the page, ${theme}`, async (t) => {
+      const app = await open(t, 390, theme)
+      for (const symbol of ['★', '☆', '×']) {
+        const contrast = await app.evaluate(contrastOf(`[...document.querySelectorAll('main button')].find((b) => b.textContent === '${symbol}')`))
+        assert.ok(contrast >= 4.5, `${symbol} has a contrast of only ${contrast.toFixed(1)}`)
+      }
+    })
+
     test(`progress, notes and errors stand out from the page, ${theme}`, async (t) => {
       for (const [name, text] of [
         ['training', 'Training model'],
@@ -255,15 +290,7 @@ describe('dashboard', { concurrency: 4 }, () => {
       ]) {
         const app = await open(t, 390, theme)
         await SCREENS[name](app)
-        const contrast = await app.evaluate(`(() => {
-          const el = [...document.querySelectorAll('main p, main span')].find((e) => e.textContent.includes('${text}'))
-          const light = (color) => {
-            const [r, g, b] = color.match(/[\\d.]+/g).map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
-            return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-          }
-          const pair = [light(getComputedStyle(el).color), light(getComputedStyle(document.body).backgroundColor)]
-          return Math.max(...pair) / Math.min(...pair)
-        })()`)
+        const contrast = await app.evaluate(contrastOf(`[...document.querySelectorAll('main p, main span')].find((e) => e.textContent.includes('${text}'))`))
         assert.ok(contrast >= 4.5, `"${text}" has a contrast of only ${contrast.toFixed(1)}`)
       }
     })
@@ -331,5 +358,162 @@ describe('dashboard', { concurrency: 4 }, () => {
     await app.backend({ offline: false })
     await app.press('Train Model')
     await app.shows('400 / 1000')
+  })
+
+  for (const width of [320, 390]) {
+    test(`a very long ticker does not make the page scroll sideways at ${width}px`, async (t) => {
+      const long = 'VERYLONGTICKER'.repeat(5)
+      const app = await open(t, width, 'dark', { pinned: [long], recents: ['NVDA'] })
+      // Sideways scrolling makes a phone zoom out, so compare with the width asked for
+      const pageWidth = () => app.evaluate(`document.documentElement.scrollWidth`)
+      assert.equal(await pageWidth(), width, 'on the start page')
+      await app.press(long)
+      await app.shows('7-Day Forecast')
+      assert.equal(await pageWidth(), width, 'with results')
+    })
+  }
+
+  // Each button that starts work, and how a person gets to it
+  const WORK = {
+    Load: { busy: 'Load', done: 'Load', sends: '/predict TSLA' },
+    'Train Model': { ready: 'untrained', busy: 'Train Model', done: 'Retrain', sends: '/train AAPL' },
+    Retrain: { ready: 'results', busy: 'Train Model', done: 'Retrain', sends: '/train AAPL' },
+    'the ticker box': { busy: 'Ticker', done: 'Ticker', sends: '/predict TSLA' },
+  }
+  for (const [name, { ready, busy, done, sends }] of Object.entries(WORK)) {
+    for (const ends of ['works', 'fails']) {
+      test(`Enter on ${name} keeps the focus there when it ${ends}, and sends one request`, async (t) => {
+        const app = await open(t, 390)
+        if (ready) await SCREENS[ready](app)
+        else await app.type('tsla')
+        const training = sends.startsWith('/train')
+        await app.evaluate(`void (window.requests = [])`)
+        await app.backend({ hold: true, predict: PREDICTION })
+        if (name !== 'the ticker box') await app.evaluate(`${mainButton(name)}.focus()`)
+        await app.enter()
+        if (training) await app.shows('400 / 1000')
+        assert.equal(await app.evaluate(FOCUSED), busy, 'while busy')
+
+        // Both buttons are greyed out and say so, and pressing again sends nothing
+        for (const button of ['Load', 'Train Model']) {
+          assert.deepEqual(await app.evaluate(`(() => {
+            const b = ${mainButton(button)}
+            return [getComputedStyle(b).opacity < 0.6, b.disabled || b.ariaDisabled === 'true']
+          })()`), [true, true], `${button} while busy`)
+        }
+        await app.enter()
+        await app.evaluate(`['Load', 'Train Model'].forEach((n) => [...document.querySelectorAll('main button')].find((b) => b.textContent === n).click())`)
+        assert.deepEqual(await app.evaluate(`window.requests`), [sends])
+
+        if (ends === 'fails') await app.backend({ offline: true, hold: false })
+        else await app.backend({ status: 'complete', hold: false })
+        await app.shows(ends === 'works' ? '7-Day Forecast' : training ? 'Lost connection' : OFFLINE)
+        assert.equal(await app.evaluate(FOCUSED), ends === 'works' ? done : busy, 'at the end')
+      })
+    }
+  }
+
+  test('holding Enter down starts the work once and removes one ticker', async (t) => {
+    const app = await open(t, 390)
+    await app.type('tsla')
+    await app.evaluate(`${mainButton('Load')}.focus()`)
+    await app.enter(6)
+    await app.shows('7-Day Forecast')
+    assert.deepEqual(await app.evaluate(`window.requests`), ['/predict TSLA'])
+    await app.evaluate(`[...document.querySelectorAll('main button')].find((b) => b.textContent === '×').focus()`)
+    await app.enter(6)
+    assert.equal(await app.evaluate(`[...document.querySelectorAll('main button')].filter((b) => b.textContent === '×').length`), 2)
+  })
+
+  test('the star and × of each ticker chip say what they do and to which ticker', async (t) => {
+    const app = await open(t, 390)
+    const names = async () => {
+      const { nodes } = await app.page('Accessibility.getFullAXTree')
+      return nodes.filter((n) => !n.ignored && n.role?.value === 'button').map((n) => n.name.value)
+        .filter((name) => /AAPL|NVDA|[★☆×]/.test(name))
+    }
+    assert.deepEqual(await names(), ['AAPL', 'Unpin AAPL', 'Remove AAPL', 'NVDA', 'Pin NVDA', 'Remove NVDA'])
+    await app.evaluate(`${mainButton('Unpin AAPL')}.focus()`)
+    await app.enter()
+    await app.waitFor(`${FOCUSED} === 'Pin AAPL'`, 'the focus left the star, or its name did not change')
+  })
+
+  test('removing a ticker chip with the keyboard moves the focus to its neighbour', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: ['AAPL'], recents: ['NVDA', 'MSFT'] })
+    await app.evaluate(`[...document.querySelectorAll('main button')].filter((b) => b.textContent === '×')[1].focus()`)
+    const after = []
+    for (let i = 0; i < 3; i++) {
+      await app.enter()
+      after.push(await app.evaluate(FOCUSED))
+    }
+    // The next chip, then the one before when there is no next, then the ticker box
+    assert.deepEqual(after, ['Remove MSFT', 'Remove AAPL', 'Ticker'])
+  })
+
+  for (const theme of ['dark', 'light']) {
+    test(`the focus is easy to see on every button of the ticker area, ${theme}`, async (t) => {
+      const app = await open(t, 390, theme)
+      await SCREENS.results(app)
+      await app.enter() // from here on the focus came from the keyboard
+      for (const name of ['Load', 'Retrain', 'AAPL', 'Unpin AAPL', 'Remove AAPL', 'Export ▾']) {
+        assert.deepEqual(await app.evaluate(`(() => {
+          const b = ${mainButton(name)}
+          b.focus()
+          const { outlineStyle, outlineWidth, outlineColor } = getComputedStyle(b)
+          return [outlineStyle, outlineWidth, outlineColor === getComputedStyle(document.body).color]
+        })()`), ['solid', '2px', true], name)
+      }
+    })
+  }
+
+  // A real mouse press. The second of a double click has a count of 2.
+  const click = async (app, name, times = 1) => {
+    const [x, y] = await app.evaluate(`(() => {
+      const r = ${mainButton(name)}.getBoundingClientRect()
+      return [r.x + r.width / 2, r.y + r.height / 2]
+    })()`)
+    await app.page('Emulation.setFocusEmulationEnabled', { enabled: true })
+    const presses = []
+    for (let clickCount = 1; clickCount <= times; clickCount++) {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        presses.push(app.page('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount }))
+      }
+    }
+    await Promise.all(presses)
+  }
+
+  test('removing a ticker chip with the mouse does not aim the keyboard at the next one', async (t) => {
+    const app = await open(t, 390)
+    await click(app, 'Remove AAPL')
+    await app.waitFor(`!${mainButton('Remove AAPL')}`, 'the chip is still there')
+    assert.notEqual(await app.evaluate(FOCUSED), 'Remove NVDA')
+  })
+
+  for (const [name, sends] of [['Load', '/predict TSLA'], ['Retrain', '/train AAPL']]) {
+    test(`a double click on ${name} sends one request`, async (t) => {
+      const app = await open(t, 390)
+      if (name === 'Retrain') await SCREENS.results(app)
+      else await app.type('tsla')
+      await app.evaluate(`void (window.requests = [])`)
+      await app.backend({ hold: true })
+      await click(app, name, 2)
+      await new Promise((r) => setTimeout(r, 300))
+      assert.deepEqual(await app.evaluate(`window.requests`), [sends])
+    })
+  }
+
+  test('the Export button tells a screen reader whether its menu is open', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.results(app)
+    const expanded = async () => {
+      const { nodes } = await app.page('Accessibility.getFullAXTree')
+      const button = nodes.find((n) => n.role?.value === 'button' && /export ▾/i.test(n.name.value))
+      return button.properties.find((p) => p.name === 'expanded')?.value.value
+    }
+    assert.equal(await expanded(), false)
+    await app.press('Export ▾')
+    assert.equal(await expanded(), true)
+    await app.press('Export')
+    assert.equal(await expanded(), false)
   })
 })

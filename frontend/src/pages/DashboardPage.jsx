@@ -1,5 +1,5 @@
 // frontend/src/pages/DashboardPage.jsx
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useLSTMApi } from '../hooks/useLSTMApi'
 import { useWatchlist } from '../hooks/useWatchlist'
 import TickerBar from '../components/TickerBar'
@@ -33,6 +33,8 @@ export default function DashboardPage() {
     setTickerText(ticker)
     handleLoad(ticker)
   }
+
+  const inputRef = useRef(null) // gets the focus when the last chip is removed
 
   const idle    = status === 'idle'
   const loading = status === 'loading'
@@ -74,6 +76,7 @@ export default function DashboardPage() {
           onTrain={trainTicker}
           status={status}
           apiError={apiError}
+          inputRef={inputRef}
           centered={idle}
         />
       </div>
@@ -85,6 +88,7 @@ export default function DashboardPage() {
         onPin={pin}
         onUnpin={unpin}
         onRemove={remove}
+        inputRef={inputRef}
       />
 
       {/* Everything below only shows when not idle */}

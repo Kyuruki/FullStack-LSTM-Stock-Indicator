@@ -25,13 +25,21 @@ export function useThemeValue() {
  * - Persists selection to localStorage
  */
 export function useTheme() {
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem('theme') || 'dark'
-  )
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('theme') || 'dark'
+    } catch {
+      return 'dark' // storage is blocked
+    }
+  })
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'light' ? 'light' : ''
-    localStorage.setItem('theme', theme)
+    try {
+      localStorage.setItem('theme', theme)
+    } catch {
+      // Storage is full or blocked. The theme still changes, for this visit only.
+    }
   }, [theme])
 
   function toggleTheme() {

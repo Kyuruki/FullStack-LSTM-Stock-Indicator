@@ -1,5 +1,9 @@
 import { ignoreHeldEnter } from '../utils/ignoreHeldEnter'
 
+// Big enough for a finger, with a small gap so that a tap at the edge never works the
+// neighbour. The focus outline goes inside, clear of it.
+const tapArea = { minWidth: 24, minHeight: 24, flexShrink: 0, padding: 0, outlineOffset: -2 }
+
 export default function TickerList({ items, onLoad, onPin, onUnpin, onRemove, inputRef }) {
   if (!items.length) return null
 
@@ -21,8 +25,7 @@ export default function TickerList({ items, onLoad, onPin, onUnpin, onRemove, in
             display:       'inline-flex',
             maxWidth:      '100%',
             alignItems:    'center',
-            gap:           6,
-            padding:       '4px 8px',
+            gap:           2,
             border:        '1px solid var(--border)',
             color:         'var(--text)',
             fontSize:      10,
@@ -40,7 +43,9 @@ export default function TickerList({ items, onLoad, onPin, onUnpin, onRemove, in
               fontSize:   10,
               letterSpacing: '0.08em',
               textTransform: 'uppercase',
-              padding:    0,
+              ...tapArea,
+              flexShrink: 1,
+              padding:    '4px 2px 4px 8px',
               fontFamily: 'inherit',
               textAlign:  'left',
               overflowWrap: 'anywhere',
@@ -57,8 +62,8 @@ export default function TickerList({ items, onLoad, onPin, onUnpin, onRemove, in
               cursor:     'pointer',
               color:      'var(--text)',
               fontSize:   11,
-              padding:    0,
               lineHeight: 1,
+              ...tapArea,
             }}
           >
             {pinned ? '★' : '☆'}
@@ -72,8 +77,8 @@ export default function TickerList({ items, onLoad, onPin, onUnpin, onRemove, in
               cursor:     'pointer',
               color:      'var(--text)',
               fontSize:   11,
-              padding:    0,
               lineHeight: 1,
+              ...tapArea,
             }}
           >
             ×

@@ -6,6 +6,7 @@
 
 /* ── Design tokens — dark mode default ─────────────────── */
 :root {
+  color-scheme: dark;  /* scroll bars and form controls */
   --bg:        #0e0e0e;
   --text:      #ffffff;
   --secondary: #666666;
@@ -18,6 +19,7 @@
 
 /* ── Design tokens — light mode ─────────────────────────── */
 html[data-theme="light"] {
+  color-scheme: light;
   --bg:        #ffffff;
   --text:      #000000;
   --secondary: #888888;

@@ -18,7 +18,7 @@ const MAX_FAILED_POLLS = 3 // in a row, before giving up
  *                  wrong with a training that was still running when this ticker was loaded again
  *   currentTicker — string or null (last ticker passed to loadTicker)
  *   loadTicker   — async (ticker) => bool (false = network or server error, or invalid ticker)
- *   trainTicker  — async (ticker) => void
+ *   trainTicker  — async (ticker) => true if the backend started the training
  */
 export function useLSTMApi() {
   const [data,         setData]         = useState(null)
@@ -131,16 +131,16 @@ export function useLSTMApi() {
         })
       } catch {
         notStarted('Cannot reach backend. Is it running on port 8000?')
-        return
+        return false
       }
       if (!res.ok) {
         // Nothing was started, so /status would describe an older training
         const err = await res.json().catch(() => ({}))
         notStarted(err.detail || 'Could not start training')
-        return
+        return false
       }
       finishedRef.current.delete(ticker)
-      if (trainingRef.current !== request) return
+      if (trainingRef.current !== request) return true
 
       // The backend marks the ticker as training before it answers /train, so
       // every status from here on belongs to this training.
@@ -192,6 +192,7 @@ export function useLSTMApi() {
           showFailure('Lost connection to backend during training')
         }
       }, POLL_INTERVAL)
+      return true
     },
     [loadTicker, requestPermission, notify],
   )

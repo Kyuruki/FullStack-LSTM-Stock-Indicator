@@ -1,6 +1,7 @@
 import pickle
 
 import numpy as np
+import pandas as pd
 import pytest
 from unittest.mock import patch, MagicMock
 from sklearn.preprocessing import StandardScaler
@@ -268,3 +269,42 @@ def test_retrain_leaves_legacy_files_untouched(tiny_pipeline):
     assert _predict(prices, dates)["evaluation"]["scaler_fit"] == "training_only"
     for name, content in legacy.items():
         assert (tiny_pipeline / name).read_bytes() == content
+
+
+# ── Downloads that are too short, or that bring nothing ──────────────────────
+
+def _yahoo_table(prices, ticker="NEWCO"):
+    """A table shaped like yfinance's: one column per field and ticker."""
+    index = pd.bdate_range("2024-01-02", periods=len(prices), name="Date")
+    columns = pd.MultiIndex.from_tuples([("Close", ticker)], names=["Price", "Ticker"])
+    return pd.DataFrame(np.reshape(prices, (-1, 1)), index=index, columns=columns)
+
+
+@pytest.mark.parametrize("n", [1, 2, 119, 120, 121])
+def test_too_short_history_is_refused_before_training(tiny_pipeline, n):
+    """A recent listing gets the reason at once, not a library error at 100%."""
+    from pipeline import run_training
+    progress = []
+    prices, _ = _synthetic_series(n)
+
+    with patch("pipeline.yf.download", return_value=_yahoo_table(prices)), \
+         pytest.raises(ValueError) as error:
+        run_training("NEWCO", progress_callback=progress.append)
+
+    assert str(error.value) == (
+        f"NEWCO has too few daily prices to train on: {n} since 2020-01-01, "
+        "and at least 122 are needed.")
+    assert progress == []
+    assert list(tiny_pipeline.iterdir()) == []
+
+
+def test_shortest_accepted_history_trains_and_predicts(tiny_pipeline):
+    """The stated minimum is enough for one training and one held-out window."""
+    from pipeline import run_predict, run_training
+    prices, _ = _synthetic_series(122)
+    with patch("pipeline.yf.download", return_value=_yahoo_table(prices)):
+        metrics = run_training("NEWCO")
+        result = run_predict("NEWCO")
+    assert np.isfinite([metrics["train_rmse"], metrics["test_rmse"]]).all()
+    assert len(result["actual"]) == 1
+    assert len(result["forecast"]) == 7

@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from pipeline import is_trained, run_predict, run_training
+from pipeline import is_trained, no_data_message, run_predict, run_training
 
 app = FastAPI(title="StockSignal LSTM API")
 
@@ -83,10 +83,10 @@ def predict(ticker: str):
     try:
         payload = run_predict(ticker)
     except ValueError:
-        # Invalid ticker — yfinance returned no data
+        # yfinance returned no data: invalid ticker, or Yahoo not reachable
         raise HTTPException(
             status_code=400,
-            detail=f"No data found for ticker {ticker}"
+            detail=no_data_message(ticker)
         )
 
     if payload is None:

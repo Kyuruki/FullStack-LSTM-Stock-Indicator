@@ -1,6 +1,7 @@
 """Training, inference, and forecasting pipeline for the LSTM stock model."""
 
 import io
+import logging
 import os
 import pickle
 import tempfile
@@ -13,6 +14,7 @@ import torch.nn as nn
 import torch.optim as optim
 import yfinance as yf
 from sklearn.preprocessing import StandardScaler
+from yfinance.exceptions import YFException
 
 try:
     from sklearn.metrics import root_mean_squared_error
@@ -23,6 +25,8 @@ except ImportError:
 
 from forecast_dates import next_session_dates
 from model import PredictionModel
+
+logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────────────
 SEQ_LENGTH = 120
@@ -122,7 +126,16 @@ def download_prices(ticker: str) -> tuple[np.ndarray, list[str]]:
 
     Raises ValueError if ticker returns no data.
     """
-    df = yf.download(ticker, DATA_START, auto_adjust=True, progress=False)
+    try:
+        df = yf.download(ticker, DATA_START, auto_adjust=True, progress=False)
+    except (OSError, YFException) as exc:
+        # Mostly yfinance returns an empty table when Yahoo cannot be reached, but it looks
+        # up ISINs first and lets that fail. Network errors are OSErrors.
+        logger.exception("Downloading %s failed", ticker)
+        raise PriceDataError(no_data_message(ticker)) from exc
+    except ValueError as exc:
+        # The text of a ValueError is shown on the page, and this one isn't ours
+        raise RuntimeError(f"downloading {ticker} failed") from exc
     if df.empty:
         raise PriceDataError(no_data_message(ticker))
     close = df["Close"]
@@ -263,8 +276,10 @@ def run_predict(ticker: str) -> dict | None:
     if not is_trained(ticker):
         return None
 
+    # Outside the try: a failure here says nothing about the saved model
+    prices, dates = download_prices(ticker)
+
     try:
-        prices, dates = download_prices(ticker)
         if len(prices) < MIN_TRAINING_PRICES:
             raise PriceDataError(
                 f"{ticker} has too few daily prices to predict from: {len(prices)} "

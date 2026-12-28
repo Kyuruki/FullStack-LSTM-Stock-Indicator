@@ -3,6 +3,7 @@ import pickle
 import numpy as np
 import pandas as pd
 import pytest
+from yfinance.exceptions import YFDataException
 from unittest.mock import patch, MagicMock
 from sklearn.preprocessing import StandardScaler
 
@@ -383,3 +384,39 @@ def test_blank_prices_count_as_no_price_data(tiny_pipeline):
     assert reply.status_code == 400
     assert reply.json()["detail"] == no_data_message("SYNTH")
     assert str(error.value) == no_data_message("SYNTH")
+
+
+@pytest.mark.parametrize("failure", [
+    ConnectionError("proxy refused"), YFDataException("proxy refused")])
+def test_download_that_raises_counts_as_no_price_data(tiny_pipeline, caplog, failure):
+    """yfinance raises for some tickers (ISINs) when Yahoo cannot be reached. That was
+    "untrained" when loading, and the library's own words when training."""
+    from fastapi.testclient import TestClient
+    from main import app
+    from pipeline import no_data_message, run_training
+    prices, dates = _synthetic_series()
+    _train(prices, dates)
+
+    with patch("pipeline.yf.download", side_effect=failure):
+        reply = TestClient(app).get("/predict?ticker=SYNTH")
+        with pytest.raises(ValueError) as error:
+            run_training("SYNTH")
+
+    assert reply.status_code == 400
+    assert reply.json()["detail"] == no_data_message("SYNTH")
+    assert str(error.value) == no_data_message("SYNTH")
+    assert "proxy refused" in caplog.text
+
+
+@pytest.mark.parametrize("bug", [KeyError("Close"), ValueError("bad frame")])
+def test_bug_in_the_download_does_not_blame_the_ticker_or_the_model(tiny_pipeline, bug):
+    from fastapi.testclient import TestClient
+    from main import _SERVER_ERROR, app
+    prices, dates = _synthetic_series()
+    _train(prices, dates)
+
+    with patch("pipeline.yf.download", side_effect=bug):
+        reply = TestClient(app).get("/predict?ticker=SYNTH")
+
+    assert reply.status_code == 500
+    assert reply.json()["detail"] == _SERVER_ERROR

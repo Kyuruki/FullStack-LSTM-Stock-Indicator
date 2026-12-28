@@ -102,7 +102,7 @@ export function useLSTMApi() {
       } catch {
         if (latestRef.current !== request) return
         setApiError('Cannot reach backend. Is it running on port 8000?')
-        setStatus('idle')
+        setStatus('error')
         return
       }
       if (!res.ok) {

@@ -270,6 +270,15 @@ test('a rejected retrain does not present the previous model as newly trained', 
   assertQuiet()
 })
 
+test('a train request that cannot reach the backend is an error, not the start page', async () => {
+  api.trainTicker('A')
+  await fail('/train?ticker=A')
+  assert.deepEqual(screen(), {
+    shown: null, status: 'error', apiError: 'Cannot reach backend. Is it running on port 8000?', currentTicker: 'A',
+  })
+  assertQuiet()
+})
+
 test('a late rejected train request for A leaves B selected', async () => {
   api.trainTicker('A')
   api.loadTicker('B')

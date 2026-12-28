@@ -79,7 +79,7 @@ export default function ExportButton({
       <button
         onClick={() => setOpen((v) => !v)}
         style={{
-          background:    'transparent',
+          background:    'var(--bg)',
           border:        '1px solid var(--text)',
           color:         'var(--text)',
           padding:       '6px 12px',

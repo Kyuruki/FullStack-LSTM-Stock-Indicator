@@ -19,9 +19,9 @@ export default function TickerBar({
   }
 
   const isTraining  = status === 'training' || status === 'loading'
-  const showTrain   = status === 'untrained' || status === 'error'
+  const canTrain    = status === 'untrained' || status === 'error'
   const showRetrain = status === 'complete'
-  const trainsOther = showTrain && typed && typed !== currentTicker
+  const trainsOther = canTrain && typed && typed !== currentTicker
 
   const inlineBtn = {
     width:         'auto',
@@ -33,6 +33,8 @@ export default function TickerBar({
     cursor:        'pointer',
     border:        'none',
   }
+  // Retrain and Train Model swap places, so both wrap to the next row at the same page width
+  const trainBtn = { ...inlineBtn, minWidth: 130 }
 
   return (
     <div style={{ marginBottom: centered ? 0 : 24 }}>
@@ -48,9 +50,10 @@ export default function TickerBar({
           value={ticker}
           onChange={(e) => setTicker(e.target.value)}
           placeholder="^GSPC"
+          aria-label="Ticker"
           disabled={isTraining}
           className="input-editorial"
-          style={centered ? {} : { maxWidth: 200 }}
+          style={centered ? {} : { width: 200 }}
         />
         <button
           type="submit"
@@ -61,14 +64,15 @@ export default function TickerBar({
           Load
         </button>
 
-        {showTrain && (
+        {/* Greyed out while busy, so the page below does not move up and down */}
+        {(canTrain || isTraining) && (
           <button
             type="button"
             onClick={handleTrain}
-            disabled={!typed}
+            disabled={isTraining || !typed}
             aria-describedby={trainsOther ? 'train-target' : undefined}
             className="btn-primary"
-            style={inlineBtn}
+            style={trainBtn}
           >
             Train Model
           </button>
@@ -79,7 +83,8 @@ export default function TickerBar({
             type="button"
             onClick={handleRetrain}
             style={{
-              ...inlineBtn,
+              ...trainBtn,
+              padding:     '9px 19px', // with the border, as tall as Train Model
               background:  'transparent',
               border:      '1px solid var(--text)',
               color:       'var(--text)',
@@ -91,11 +96,14 @@ export default function TickerBar({
         )}
       </form>
 
-      {apiError && (
-        <p style={{ color: '#ff4d4d', fontSize: 11, letterSpacing: '0.04em', marginTop: 8, marginBottom: 0 }}>
-          {apiError}
-        </p>
-      )}
+      {/* Always on the page, because some screen readers miss an alert that arrives with its text */}
+      <div role="alert">
+        {apiError && (
+          <p style={{ color: 'var(--error)', fontSize: 11, letterSpacing: '0.04em', marginTop: 8, marginBottom: 0, overflowWrap: 'anywhere' }}>
+            {apiError}
+          </p>
+        )}
+      </div>
 
       {trainsOther && (
         <p

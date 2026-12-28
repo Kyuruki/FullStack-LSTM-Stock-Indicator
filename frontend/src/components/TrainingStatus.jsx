@@ -4,7 +4,7 @@ export default function TrainingStatus({ progress, visible }) {
   const epochs = Math.round((progress / 100) * 1000)
 
   return (
-    <div style={{ marginBottom: 24 }}>
+    <div className="over-lines" style={{ marginTop: 16, marginBottom: 24 }}>
       <div
         style={{
           display:        'flex',
@@ -13,7 +13,7 @@ export default function TrainingStatus({ progress, visible }) {
           fontSize:       10,
           letterSpacing:  '0.08em',
           textTransform:  'uppercase',
-          color:          'var(--secondary)',
+          color:          'var(--text)',
         }}
       >
         <span>Training model</span>

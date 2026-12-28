@@ -52,7 +52,7 @@ export default function DashboardPage() {
       }}
     >
       {/* Ticker entry — centered when idle, top-aligned when active */}
-      <div style={{ width: '100%', maxWidth: idle ? 280 : 'none' }}>
+      <div className="over-lines" style={idle ? { width: '100%', maxWidth: 280 } : { width: 'fit-content', maxWidth: '100%' }}>
         <p
           className="label-caps"
           style={{
@@ -94,15 +94,17 @@ export default function DashboardPage() {
 
           {status === 'untrained' && (
             <p
+              className="over-lines"
               style={{
-                color:         'var(--secondary)',
+                width:         'fit-content',
+                color:         'var(--text)',
                 fontSize:      12,
                 letterSpacing: '0.04em',
                 marginTop:     16,
               }}
             >
               No model found for this ticker —{' '}
-              <strong style={{ color: 'var(--text)' }}>Train Model</strong> to get started.
+              <strong>Train Model</strong> to get started.
               Training takes 1–3 minutes.
             </p>
           )}
@@ -120,7 +122,7 @@ export default function DashboardPage() {
           {/* Loading skeletons */}
           {loading && (
             <>
-              <div style={{ display: 'flex', gap: 16, marginBottom: 32 }}>
+              <div style={{ display: 'flex', gap: 16, marginTop: 16, marginBottom: 32 }}>
                 <SkeletonBlock width={160} height={72} />
                 <SkeletonBlock width={160} height={72} />
               </div>

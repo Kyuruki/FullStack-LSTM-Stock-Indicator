@@ -87,7 +87,7 @@ export default function PriceChart({ dates, actual, predicted, decimals = 2, ani
 
   return (
     <div style={{ marginBottom: 32 }}>
-      <h3 style={{ color: 'var(--text)', fontSize: 14, fontWeight: 600, marginBottom: 12 }}>
+      <h3 style={{ background: 'var(--bg)', color: 'var(--text)', fontSize: 14, fontWeight: 600, paddingBottom: 12 }}>
         Actual vs Predicted (Test Period)
       </h3>
       <div ref={containerRef} />

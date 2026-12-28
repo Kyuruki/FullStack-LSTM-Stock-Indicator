@@ -12,6 +12,7 @@ https://github.com/user-attachments/assets/0d1b2016-7b57-4a12-b81e-f54a4ca1135c
 - View predicted vs. actual close prices on an interactive chart
 - 7-day autoregressive price forecast
 - Live training progress bar with RMSE metrics
+- Model error shown next to a "tomorrow = today" baseline on the same held-out dates
 - Watchlist with local persistence
 - Dark-themed/Light Themed dashboard built with React + TailwindCSS
 
@@ -94,11 +95,15 @@ The app will be available at `http://localhost:5173`.
 - **Input**: 120-day sliding window of scaled close prices
 - **Output**: Next-day close price prediction
 - **Training**: 1000 epochs, Adam optimizer, MSE loss
-- **Data split**: 80% train / 20% test
+- **Data split**: first 80% of windows for training, last 20% held out, in date order
+- **Scaling**: fitted on training prices only
+- **Baseline**: predicts each close as the previous close. Model and baseline use the same held-out dates, original price units and RMSE
 - **Forecast**: 7-day autoregressive rollout from the last known window
 - **Data source**: Yahoo Finance via `yfinance` (from 2020-01-01)
 
 Model weights and scalers are saved per-ticker under `backend/weights/` and reused on subsequent loads.
+
+Models saved before scaling was limited to training prices still load, but the dashboard flags them and shows no baseline comparison. Retrain the ticker to get one.
 
 ---
 
@@ -107,4 +112,9 @@ Model weights and scalers are saved per-ticker under `backend/weights/` and reus
 ```bash
 cd backend
 pytest
+```
+
+```bash
+cd frontend
+npm test
 ```

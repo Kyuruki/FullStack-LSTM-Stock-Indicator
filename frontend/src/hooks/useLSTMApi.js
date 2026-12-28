@@ -12,8 +12,6 @@ const POLL_INTERVAL = 2000
  *   data         — full /predict payload or null
  *   status       — "idle" | "loading" | "untrained" | "training" | "complete" | "error"
  *   progress     — int 0–100
- *   trainRmse    — float or null
- *   testRmse     — float or null
  *   apiError     — string or null
  *   currentTicker — string or null (last ticker passed to loadTicker)
  *   loadTicker   — async (ticker) => bool (true = reached server, false = network error or 400)
@@ -23,13 +21,15 @@ export function useLSTMApi() {
   const [data,         setData]         = useState(null)
   const [status,       setStatus]       = useState('idle')
   const [progress,     setProgress]     = useState(0)
-  const [trainRmse,    setTrainRmse]    = useState(null)
-  const [testRmse,     setTestRmse]     = useState(null)
   const [apiError,     setApiError]     = useState(null)
   const [currentTicker, setCurrentTicker] = useState(null)
 
   const pollRef        = useRef(null)
   const wasTrainingRef = useRef(false)
+  // Newest load or train request, and newest training. Replies can arrive out
+  // of order, so only these may change what is shown for the selected ticker.
+  const latestRef      = useRef(null)
+  const trainingRef    = useRef(null)
   const { requestPermission, notify } = useNotification()
 
   function stopPolling() {
@@ -42,12 +42,12 @@ export function useLSTMApi() {
   useEffect(() => () => stopPolling(), [])
 
   const loadTicker = useCallback(async (ticker) => {
+    const request = { ticker }
+    latestRef.current = request
     setApiError(null)
     setData(null)
     setStatus('loading')
     setProgress(0)
-    setTrainRmse(null)
-    setTestRmse(null)
     setCurrentTicker(ticker)
 
     try {
@@ -56,21 +56,22 @@ export function useLSTMApi() {
       )
       if (res.status === 400) {
         const err = await res.json()
+        if (latestRef.current !== request) return false
         setApiError(err.detail || 'Invalid ticker')
         setStatus('error')
         return false
       }
       const json = await res.json()
+      if (latestRef.current !== request) return true
       if (json.status === 'untrained') {
         setStatus('untrained')
       } else {
         setData(json)
-        setTrainRmse(json.train_rmse)
-        setTestRmse(json.test_rmse)
         setStatus('complete')
       }
       return true
     } catch {
+      if (latestRef.current !== request) return false
       setApiError('Cannot reach backend. Is it running on port 8000?')
       setStatus('error')
       return false
@@ -79,13 +80,17 @@ export function useLSTMApi() {
 
   const trainTicker = useCallback(
     async (ticker) => {
+      const request = { ticker }
+      latestRef.current = request
+      trainingRef.current = request
+      // Training continues in the background if another ticker is selected
+      const isSelected = () => latestRef.current.ticker === ticker
+
       requestPermission()
       setApiError(null)
       setData(null)
       setStatus('training')
       setProgress(0)
-      setTrainRmse(null)
-      setTestRmse(null)
       setCurrentTicker(ticker)
       stopPolling()
 
@@ -94,10 +99,12 @@ export function useLSTMApi() {
           method: 'POST',
         })
       } catch {
+        if (latestRef.current !== request) return
         setApiError('Cannot reach backend. Is it running on port 8000?')
         setStatus('idle')
         return
       }
+      if (trainingRef.current !== request) return
 
       pollRef.current = setInterval(async () => {
         try {
@@ -105,8 +112,7 @@ export function useLSTMApi() {
             `${BASE_URL}/status?ticker=${encodeURIComponent(ticker)}`,
           )
           const json = await res.json()
-          setTrainRmse(json.train_rmse)
-          setTestRmse(json.test_rmse)
+          if (trainingRef.current !== request) return
 
           if (json.status === 'training') {
             wasTrainingRef.current = true
@@ -115,15 +121,20 @@ export function useLSTMApi() {
           if (json.status === 'complete' && wasTrainingRef.current) {
             wasTrainingRef.current = false
             stopPolling()
+            trainingRef.current = null // ignore polls still in flight
             notify(ticker)
-            loadTicker(ticker)
+            if (isSelected()) loadTicker(ticker)
           } else if (json.status === 'error') {
             stopPolling()
+            trainingRef.current = null
+            if (!isSelected()) return
             setStatus('error')
             setApiError(json.error_message || 'Training failed')
           }
         } catch {
+          if (trainingRef.current !== request) return
           stopPolling()
+          if (!isSelected()) return
           setApiError('Lost connection to backend during training')
           setStatus('error')
         }
@@ -136,8 +147,6 @@ export function useLSTMApi() {
     data,
     status,
     progress,
-    trainRmse,
-    testRmse,
     apiError,
     currentTicker,
     loadTicker,

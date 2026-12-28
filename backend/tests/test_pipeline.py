@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pytest
 from unittest.mock import patch, MagicMock
@@ -83,3 +85,186 @@ def test_is_trained_true_when_both_files_exist(tmp_path):
     (tmp_path / 'AAPL_scaler.pkl').touch()
     with patch('pipeline.WEIGHTS_DIR', str(tmp_path)):
         assert is_trained('AAPL') is True
+
+
+# ── Evaluation: no held-out leakage, and a fair baseline ─────────────────────
+
+N_PRICES = 200
+# 200 prices -> 80 windows -> 64 training windows. The last training target is
+# price 182, so prices 183+ are held out.
+HELD_OUT_START = 183
+
+
+def _synthetic_series(n=N_PRICES):
+    """Deterministic made-up prices on consecutive weekday dates."""
+    t = np.arange(n, dtype=float)
+    prices = (100 + 0.2 * t + 3 * np.sin(t / 5)).reshape(-1, 1)
+    dates = np.busday_offset("2020-01-01", np.arange(n)).astype(str).tolist()
+    return prices, dates
+
+
+@pytest.fixture
+def tiny_pipeline(tmp_path):
+    """Pipeline with one epoch, a tiny seeded model and a throwaway folder."""
+    import torch
+    torch.manual_seed(0)
+    with patch.multiple(
+        "pipeline", WEIGHTS_DIR=str(tmp_path), EPOCHS=1, HIDDEN_DIM=4, NUM_LAYERS=1
+    ):
+        yield tmp_path
+
+
+def _train(prices, dates):
+    """Run real training on synthetic data. Returns the scaler it fitted."""
+    from pipeline import run_training
+    fitted = []
+
+    def recording_scaler():
+        fitted.append(StandardScaler())
+        return fitted[-1]
+
+    with patch("pipeline.download_prices", return_value=(prices, dates)), \
+         patch("pipeline.StandardScaler", side_effect=recording_scaler):
+        run_training("SYNTH")
+    assert len(fitted) == 1
+    return fitted[0]
+
+
+def _predict(prices, dates):
+    from pipeline import run_predict
+    with patch("pipeline.download_prices", return_value=(prices, dates)):
+        return run_predict("SYNTH")
+
+
+def test_scaler_ignores_held_out_prices(tiny_pipeline):
+    """Changing only held-out prices must not change the training scaler."""
+    prices, dates = _synthetic_series()
+    changed = prices.copy()
+    changed[HELD_OUT_START:] *= 10
+
+    original_scaler = _train(prices, dates)
+    changed_scaler = _train(changed, dates)
+
+    assert changed_scaler.mean_[0] == pytest.approx(original_scaler.mean_[0])
+    assert changed_scaler.scale_[0] == pytest.approx(original_scaler.scale_[0])
+
+
+def test_scaler_uses_every_training_price(tiny_pipeline):
+    """The scaler sees prices up to and including the last training target."""
+    prices, dates = _synthetic_series()
+    scaler = _train(prices, dates)
+    assert scaler.mean_[0] == pytest.approx(prices[:HELD_OUT_START].mean())
+    assert scaler.scale_[0] == pytest.approx(prices[:HELD_OUT_START].std())
+
+
+def test_baseline_is_previous_price_on_the_same_dates(tiny_pipeline):
+    """Model and baseline share dates, actual prices, units and RMSE formula."""
+    prices, dates = _synthetic_series()
+    _train(prices, dates)
+    result = _predict(prices, dates)
+
+    flat = prices.flatten()
+    n = len(result["dates"])
+    assert n == 16
+    assert result["dates"] == dates[HELD_OUT_START:HELD_OUT_START + n]
+    assert result["actual"] == pytest.approx(flat[HELD_OUT_START:HELD_OUT_START + n])
+    assert result["baseline_predicted"] == pytest.approx(
+        flat[HELD_OUT_START - 1:HELD_OUT_START - 1 + n])
+
+    def rmse(predicted):
+        return np.sqrt(np.mean((np.array(result["actual"]) - np.array(predicted)) ** 2))
+
+    assert len(result["predicted"]) == n
+    assert result["test_rmse"] == pytest.approx(rmse(result["predicted"]))
+    assert result["baseline_rmse"] == pytest.approx(rmse(result["baseline_predicted"]))
+    # One epoch cannot beat the baseline here; the loss must still be reported.
+    assert result["test_rmse"] > result["baseline_rmse"]
+    assert result["evaluation"] == {
+        "scaler_fit": "training_only", "train_end": dates[HELD_OUT_START - 1]}
+
+
+@pytest.mark.parametrize("n_later", [150, 250])
+def test_held_out_period_starts_after_saved_training_end(tiny_pipeline, n_later):
+    """A changed download length must not move the trained/held-out boundary."""
+    prices, dates = _synthetic_series(300)
+    _train(prices[:N_PRICES], dates[:N_PRICES])
+
+    if n_later < N_PRICES:
+        # History no longer reaches the held-out period: nothing fair to score.
+        with pytest.warns(UserWarning):
+            assert _predict(prices[:n_later], dates[:n_later]) is None
+    else:
+        result = _predict(prices[:n_later], dates[:n_later])
+        assert result["dates"][0] == dates[HELD_OUT_START]
+
+
+def _save_legacy(folder, prices):
+    """Write the old two-file format: weights plus a scaler fitted on everything."""
+    import torch
+    from model import PredictionModel
+    torch.save(PredictionModel(1, 4, 1, 1).state_dict(), str(folder / "SYNTH.pt"))
+    leaked = StandardScaler().fit(prices)
+    (folder / "SYNTH_scaler.pkl").write_bytes(pickle.dumps(leaked))
+
+
+def test_legacy_artifact_is_not_presented_as_corrected(tiny_pipeline):
+    """A bare scaler pickle (old format) is flagged and gets no comparison."""
+    prices, dates = _synthetic_series()
+    _save_legacy(tiny_pipeline, prices)
+
+    result = _predict(prices, dates)
+
+    assert result["evaluation"] == {
+        "scaler_fit": "legacy_full_history", "train_end": None}
+    assert result["baseline_predicted"] is None
+    assert result["baseline_rmse"] is None
+    assert len(result["forecast"]) == 7
+
+
+def test_failed_save_keeps_the_previous_model(tiny_pipeline):
+    """If saving a retrained model fails, the previous one still works whole."""
+    prices, dates = _synthetic_series(300)
+    _train(prices[:N_PRICES], dates[:N_PRICES])
+    before = _predict(prices, dates)
+    files = sorted(p.name for p in tiny_pipeline.iterdir())
+
+    with patch("pipeline.pickle.dump", side_effect=OSError("disk full")), \
+         pytest.raises(OSError):
+        _train(prices, dates)
+
+    assert _predict(prices, dates) == before
+    assert sorted(p.name for p in tiny_pipeline.iterdir()) == files
+
+
+def test_predict_during_save_never_mixes_two_models(tiny_pipeline):
+    """A request arriving mid-save gets the old model, then the new one."""
+    import torch
+    prices, dates = _synthetic_series(300)
+    _train(prices[:N_PRICES], dates[:N_PRICES])
+    before = _predict(prices, dates)
+    during = []
+    real_save = torch.save
+
+    def save_then_request(*args, **kwargs):
+        real_save(*args, **kwargs)
+        during.append(_predict(prices, dates))
+
+    with patch("pipeline.torch.save", side_effect=save_then_request):
+        _train(prices, dates)
+
+    assert during == [before]
+    after = _predict(prices, dates)
+    assert after["evaluation"]["train_end"] > before["evaluation"]["train_end"]
+
+
+def test_retrain_leaves_legacy_files_untouched(tiny_pipeline):
+    """Retraining replaces a legacy model in use without overwriting its files."""
+    prices, dates = _synthetic_series()
+    _save_legacy(tiny_pipeline, prices)
+    legacy = {p.name: p.read_bytes() for p in tiny_pipeline.iterdir()}
+
+    _train(prices, dates)
+
+    assert _predict(prices, dates)["evaluation"]["scaler_fit"] == "training_only"
+    for name, content in legacy.items():
+        assert (tiny_pipeline / name).read_bytes() == content

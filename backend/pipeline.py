@@ -1,7 +1,11 @@
 """Training, inference, and forecasting pipeline for the LSTM stock model."""
 
+import io
 import os
 import pickle
+import tempfile
+import threading
+from bisect import bisect_right
 from datetime import timedelta
 
 import numpy as np
@@ -35,6 +39,16 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ── File helpers ─────────────────────────────────────────────────────────────
 
+# Windows refuses to replace a file while it is being read
+_model_file_lock = threading.Lock()
+
+
+def model_path(ticker: str) -> str:
+    """Single file holding weights, scaler and training end date together."""
+    return os.path.join(WEIGHTS_DIR, f"{ticker}_model.pkl")
+
+
+# Models saved by older versions: two files, read but never written.
 def weights_path(ticker: str) -> str:
     return os.path.join(WEIGHTS_DIR, f"{ticker}.pt")
 
@@ -44,11 +58,50 @@ def scaler_path(ticker: str) -> str:
 
 
 def is_trained(ticker: str) -> bool:
-    """Return True iff both model weights and scaler files exist."""
-    return (
+    """Return True iff a saved model, or both older-format files, exist."""
+    return os.path.exists(model_path(ticker)) or (
         os.path.exists(weights_path(ticker))
         and os.path.exists(scaler_path(ticker))
     )
+
+
+def save_model(ticker: str, model: nn.Module, scaler: StandardScaler, train_end: str) -> None:
+    """Save everything prediction needs as one file, swapped in atomically.
+
+    A request during the save, or a failed save, sees the previous model whole.
+    """
+    weights = io.BytesIO()
+    torch.save(model.state_dict(), weights)
+    fd, tmp_path = tempfile.mkstemp(dir=WEIGHTS_DIR, suffix=".tmp.pkl")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            pickle.dump({
+                "weights": weights.getvalue(),
+                "scaler": scaler,
+                "train_end": train_end,
+            }, f)
+        with _model_file_lock:
+            os.replace(tmp_path, model_path(ticker))
+    except BaseException:
+        os.unlink(tmp_path)
+        raise
+
+
+def load_model(ticker: str) -> tuple[dict, StandardScaler, str | None]:
+    """Return (state_dict, scaler, train_end) from one saved model.
+
+    train_end is None for older two-file models, whose scaler was fitted on the
+    full price history.
+    """
+    if os.path.exists(model_path(ticker)):
+        with _model_file_lock, open(model_path(ticker), "rb") as f:
+            saved = pickle.load(f)
+        weights = torch.load(io.BytesIO(saved["weights"]), map_location=device)
+        return weights, saved["scaler"], saved["train_end"]
+
+    with open(scaler_path(ticker), "rb") as f:
+        scaler = pickle.load(f)
+    return torch.load(weights_path(ticker), map_location=device), scaler, None
 
 
 # ── Data ─────────────────────────────────────────────────────────────────────
@@ -80,6 +133,15 @@ def build_sequences(prices: np.ndarray, scaler: StandardScaler) -> np.ndarray:
     # Exclude the last window (no label) then reshape to (N, SEQ_LENGTH, 1)
     seqs = seqs[:-1, :, np.newaxis]  # (N - SEQ_LENGTH, SEQ_LENGTH, 1)
     return seqs.astype(np.float32)
+
+
+def held_out_start(train_size: int) -> int:
+    """Index of the first held-out price, given the number of training windows.
+
+    Window i covers prices[i : i + SEQ_LENGTH] and its last price is the target,
+    so everything before this index is an input or target seen in training.
+    """
+    return train_size + SEQ_LENGTH - 1
 
 
 # ── Forecast ─────────────────────────────────────────────────────────────────
@@ -123,12 +185,14 @@ def run_training(ticker: str, progress_callback=None) -> dict:
     """
     os.makedirs(WEIGHTS_DIR, exist_ok=True)
 
-    prices, _ = download_prices(ticker)
+    prices, dates = download_prices(ticker)
+    # Split first: the scaler may only see prices used for training.
+    train_size = int(0.8 * (len(prices) - SEQ_LENGTH))
+    train_end = held_out_start(train_size)
     scaler = StandardScaler()
-    scaler.fit(prices)
+    scaler.fit(prices[:train_end])
 
     seqs = build_sequences(prices, scaler)  # (N, SEQ_LENGTH, 1)
-    train_size = int(0.8 * len(seqs))
 
     X_train = torch.from_numpy(seqs[:train_size, :-1, :]).to(device)
     Y_train = torch.from_numpy(seqs[:train_size, -1, :]).to(device)
@@ -163,10 +227,7 @@ def run_training(ticker: str, progress_callback=None) -> dict:
     train_rmse = float(root_mean_squared_error(y_train_actual, y_train_pred_actual))
     test_rmse = float(root_mean_squared_error(y_test_actual, y_test_pred_actual))
 
-    # Save
-    torch.save(model.state_dict(), weights_path(ticker))
-    with open(scaler_path(ticker), "wb") as f:
-        pickle.dump(scaler, f)
+    save_model(ticker, model, scaler, dates[train_end - 1])
 
     return {"train_rmse": train_rmse, "test_rmse": test_rmse}
 
@@ -185,26 +246,34 @@ def run_predict(ticker: str) -> dict | None:
     try:
         prices, dates = download_prices(ticker)
 
-        with open(scaler_path(ticker), "rb") as f:
-            scaler = pickle.load(f)
+        weights, scaler, saved_train_end = load_model(ticker)
+        legacy = saved_train_end is None
 
         model = PredictionModel(1, HIDDEN_DIM, NUM_LAYERS, 1).to(device)
-        model.load_state_dict(
-            torch.load(weights_path(ticker), map_location=device)
-        )
+        model.load_state_dict(weights)
         model.eval()
 
         seqs = build_sequences(prices, scaler)
-        train_size = int(0.8 * len(seqs))
+        if legacy:
+            train_size = int(0.8 * len(seqs))
+        else:
+            # Keep the boundary used in training, even if the history has grown
+            train_size = bisect_right(dates, saved_train_end) - (SEQ_LENGTH - 1)
+            if not 0 < train_size < len(seqs):
+                raise RuntimeError("no held-out prices after the training period")
 
         # Test set inference
         X_test = torch.from_numpy(seqs[train_size:, :-1, :]).to(device)
-        Y_test = seqs[train_size:, -1, :]
 
         with torch.no_grad():
             y_pred = model(X_test).cpu().numpy()
 
-        y_test_actual = scaler.inverse_transform(Y_test).flatten().tolist()
+        # Model and baseline are scored on the same dates against the same
+        # original prices. The baseline predicts each price as the one before it.
+        test_start_idx = held_out_start(train_size)
+        test_end_idx = test_start_idx + len(y_pred)
+        y_test_actual = prices[test_start_idx:test_end_idx].flatten().tolist()
+        baseline = prices[test_start_idx - 1:test_end_idx - 1].flatten().tolist()
         y_pred_actual = scaler.inverse_transform(y_pred).flatten().tolist()
         error = [abs(a - p) for a, p in zip(y_test_actual, y_pred_actual)]
 
@@ -221,10 +290,12 @@ def run_predict(ticker: str) -> dict | None:
             np.array(y_test_actual).reshape(-1, 1),
             np.array(y_pred_actual).reshape(-1, 1)
         ))
+        baseline_rmse = float(root_mean_squared_error(
+            np.array(y_test_actual).reshape(-1, 1),
+            np.array(baseline).reshape(-1, 1)
+        ))
 
-        # Test set dates (offset by train_size + SEQ_LENGTH into full date list)
-        test_start_idx = train_size + SEQ_LENGTH - 1
-        test_dates = dates[test_start_idx: test_start_idx + len(y_test_actual)]
+        test_dates = dates[test_start_idx:test_end_idx]
 
         # 7-day forecast
         window = scaler.transform(prices[-SEQ_LENGTH:]).flatten().tolist()
@@ -245,6 +316,13 @@ def run_predict(ticker: str) -> dict | None:
             "error": error,
             "train_rmse": train_rmse,
             "test_rmse": test_rmse,
+            # A legacy scaler saw held-out prices, so no fair comparison exists
+            "baseline_predicted": None if legacy else baseline,
+            "baseline_rmse": None if legacy else baseline_rmse,
+            "evaluation": {
+                "scaler_fit": "legacy_full_history" if legacy else "training_only",
+                "train_end": saved_train_end,
+            },
             "forecast_dates": forecast_dates,
             "forecast": forecast,
         }

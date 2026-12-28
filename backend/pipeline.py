@@ -6,10 +6,8 @@ import pickle
 import tempfile
 import threading
 from bisect import bisect_right
-from datetime import timedelta
 
 import numpy as np
-import pandas as pd
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -23,6 +21,7 @@ except ImportError:
     def root_mean_squared_error(y_true, y_pred):
         return _mse(y_true, y_pred, squared=False)
 
+from forecast_dates import next_session_dates
 from model import PredictionModel
 
 # ── Constants ────────────────────────────────────────────────────────────────
@@ -235,7 +234,7 @@ def run_training(ticker: str, progress_callback=None) -> dict:
 # ── Inference ─────────────────────────────────────────────────────────────────
 
 def run_predict(ticker: str) -> dict | None:
-    """Load cached weights and run inference + 7-day forecast.
+    """Load cached weights and run inference + 7-session forecast.
 
     Returns None if weights are missing/corrupt (treat as untrained).
     Raises ValueError if ticker data cannot be downloaded (invalid ticker).
@@ -297,15 +296,12 @@ def run_predict(ticker: str) -> dict | None:
 
         test_dates = dates[test_start_idx:test_end_idx]
 
-        # 7-day forecast
+        # 7-session forecast
         window = scaler.transform(prices[-SEQ_LENGTH:]).flatten().tolist()
         forecast = forecast_from_window(model, scaler, window, days=7, device=device)
 
-        last_date = pd.to_datetime(test_dates[-1])
-        forecast_dates = [
-            (last_date + timedelta(days=i + 1)).strftime("%Y-%m-%d")
-            for i in range(7)
-        ]
+        # Continue from the last price in the window; test_dates ends one row earlier
+        forecast_dates = next_session_dates(dates, len(forecast))
 
         return {
             "ticker": ticker,
@@ -323,6 +319,9 @@ def run_predict(ticker: str) -> dict | None:
                 "scaler_fit": "legacy_full_history" if legacy else "training_only",
                 "train_end": saved_train_end,
             },
+            # Fed to the model but not evaluated, so it is absent from "actual"
+            "last_known_date": dates[-1],
+            "last_known_close": float(prices[-1, 0]),
             "forecast_dates": forecast_dates,
             "forecast": forecast,
         }

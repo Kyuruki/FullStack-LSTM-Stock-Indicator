@@ -130,6 +130,8 @@ export default function DashboardPage() {
                     actual={data.actual}
                     predicted={data.predicted}
                     residuals={data.error}
+                    lastKnownDate={data.last_known_date}
+                    lastKnownClose={data.last_known_close}
                     forecastDates={data.forecast_dates}
                     forecast={data.forecast}
                   />
@@ -148,6 +150,8 @@ export default function DashboardPage() {
               <ForecastChart
                 dates={data.dates}
                 actual={data.actual}
+                lastKnownDate={data.last_known_date}
+                lastKnownClose={data.last_known_close}
                 forecastDates={data.forecast_dates}
                 forecast={data.forecast}
               />

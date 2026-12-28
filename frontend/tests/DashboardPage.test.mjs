@@ -47,6 +47,5 @@ for (const [status, state] of [['training', { progress: 40 }], ['complete', { da
 }
 
 test('the start page names no ticker', () => {
-  // A train request that could not reach the backend returns here with a ticker set
   assert.doesNotMatch(render({ status: 'idle' }), /TEST/)
 })

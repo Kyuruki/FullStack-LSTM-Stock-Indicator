@@ -68,3 +68,4 @@ jobs:
       # Uses the Chrome that comes with the runner image. npm test leaves these files out.
       - run: node --test tests/Navbar.test.mjs
       - run: node --test tests/chartLabels.test.mjs
+      - run: node --test tests/readable.test.mjs

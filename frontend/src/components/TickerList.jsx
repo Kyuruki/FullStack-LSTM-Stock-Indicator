@@ -2,7 +2,7 @@ export default function TickerList({ items, onLoad, onPin, onUnpin, onRemove }) 
   if (!items.length) return null
 
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+    <div className="over-lines" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12, width: 'fit-content' }}>
       {items.map(({ ticker, pinned }) => (
         <span
           key={ticker}

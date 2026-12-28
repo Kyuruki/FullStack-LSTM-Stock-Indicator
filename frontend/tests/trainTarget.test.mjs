@@ -222,3 +222,18 @@ test('a chip that fails to load is the ticker that Load and Train Model retry', 
   await press('Train Model')
   assert.deepEqual(requests, ['/predict CHIP', '/predict CHIP', '/train CHIP'])
 })
+
+for (const label of ['Retrain', 'Train Model']) {
+  test(`after ${label} cannot reach the backend, the same training can be tried again`, async () => {
+    untrained = label === 'Train Model'
+    await press('CHIP')
+    type(label === 'Retrain' ? '' : 'chip')
+    offline = true
+    await press(label)
+    assert.match(pageText(), /Cannot reach backend/)
+    assert.match(pageText(), /Stock Forecast: CHIP/)
+    offline = false
+    await press('Train Model')
+    assert.deepEqual(trained(), ['/train CHIP', '/train CHIP'])
+  })
+}

@@ -13,6 +13,7 @@
   --input-bd:  #444444;
   --btn-bg:    #ffffff;
   --btn-text:  #000000;
+  --error:     #ff4d4d;
 }
 
 /* ── Design tokens — light mode ─────────────────────────── */
@@ -24,6 +25,7 @@ html[data-theme="light"] {
   --input-bd:  #000000;
   --btn-bg:    #000000;
   --btn-text:  #ffffff;
+  --error:     #c62828;
 }
 
 /* ── Base ──────────────────────────────────────────────── */
@@ -99,6 +101,13 @@ html, body {
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--text);
+}
+
+/* ── Text over the animated lines ───────────────────────── */
+/* Hides the lines behind and just around the text. The shadow adds no size. */
+.over-lines {
+  background: var(--bg);
+  box-shadow: 0 0 0 8px var(--bg);
 }
 
 /* ── Nav link — underline hover ─────────────────────────── */

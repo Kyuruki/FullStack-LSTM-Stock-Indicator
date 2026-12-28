@@ -99,7 +99,7 @@ export default function ErrorChart({ dates, error, testRmse, decimals = 2, anima
 
   return (
     <div style={{ marginBottom: 32 }}>
-      <h3 style={{ color: 'var(--text)', fontSize: 14, fontWeight: 600, marginBottom: 12 }}>
+      <h3 style={{ background: 'var(--bg)', color: 'var(--text)', fontSize: 14, fontWeight: 600, paddingBottom: 12 }}>
         Prediction Error
       </h3>
       <div ref={containerRef} />

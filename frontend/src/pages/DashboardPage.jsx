@@ -1,5 +1,5 @@
 // frontend/src/pages/DashboardPage.jsx
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { useLSTMApi } from '../hooks/useLSTMApi'
 import { useWatchlist } from '../hooks/useWatchlist'
 import TickerBar from '../components/TickerBar'
@@ -25,6 +25,14 @@ export default function DashboardPage() {
     const ok = await loadTicker(ticker)
     if (ok) addRecent(ticker)
   }, [loadTicker, addRecent])
+
+  // The text in the ticker box. Opening a chip puts its ticker there, so Load and
+  // Train Model act on the ticker shown rather than on text typed earlier.
+  const [tickerText, setTickerText] = useState('')
+  const handleOpenChip = (ticker) => {
+    setTickerText(ticker)
+    handleLoad(ticker)
+  }
 
   const idle    = status === 'idle'
   const loading = status === 'loading'
@@ -59,6 +67,9 @@ export default function DashboardPage() {
           {idle ? 'Stock Forecast' : `Stock Forecast: ${currentTicker}`}
         </p>
         <TickerBar
+          ticker={tickerText}
+          setTicker={setTickerText}
+          currentTicker={currentTicker}
           onLoad={handleLoad}
           onTrain={trainTicker}
           status={status}
@@ -70,7 +81,7 @@ export default function DashboardPage() {
       {/* Watchlist chips — below the constrained wrapper, visible in both states */}
       <TickerList
         items={items}
-        onLoad={handleLoad}
+        onLoad={handleOpenChip}
         onPin={pin}
         onUnpin={unpin}
         onRemove={remove}

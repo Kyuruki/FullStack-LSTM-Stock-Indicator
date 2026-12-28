@@ -98,7 +98,7 @@ before(async () => {
 
   server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)),
-    logLevel: 'error',
+    logLevel: 'error', cacheDir: 'node_modules/.vite-test/Navbar',
     server: { host: '127.0.0.1', port: 0 },
   })
   await server.listen()

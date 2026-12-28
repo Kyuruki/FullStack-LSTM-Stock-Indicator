@@ -1,20 +1,27 @@
-import { useState } from 'react'
-
-export default function TickerBar({ onLoad, onTrain, status, apiError, centered = false }) {
-  const [ticker, setTicker] = useState('')
+/** `ticker` is the text in the box; `currentTicker` is the ticker the page shows. */
+export default function TickerBar({
+  ticker, setTicker, currentTicker, onLoad, onTrain, status, apiError, centered = false,
+}) {
+  const typed = ticker.trim().toUpperCase()
 
   function handleLoad(e) {
     e.preventDefault()
-    if (ticker.trim()) onLoad(ticker.trim().toUpperCase())
+    if (typed) onLoad(typed)
   }
 
   function handleTrain() {
-    if (ticker.trim()) onTrain(ticker.trim().toUpperCase())
+    if (typed) onTrain(typed)
+  }
+
+  function handleRetrain() {
+    if (!typed) setTicker(currentTicker) // so Train Model can retry it if this fails
+    onTrain(currentTicker)
   }
 
   const isTraining  = status === 'training' || status === 'loading'
   const showTrain   = status === 'untrained' || status === 'error'
   const showRetrain = status === 'complete'
+  const trainsOther = showTrain && typed && typed !== currentTicker
 
   const inlineBtn = {
     width:         'auto',
@@ -47,7 +54,7 @@ export default function TickerBar({ onLoad, onTrain, status, apiError, centered 
         />
         <button
           type="submit"
-          disabled={isTraining || !ticker.trim()}
+          disabled={isTraining || !typed}
           className="btn-primary"
           style={centered ? undefined : inlineBtn}
         >
@@ -58,7 +65,8 @@ export default function TickerBar({ onLoad, onTrain, status, apiError, centered 
           <button
             type="button"
             onClick={handleTrain}
-            disabled={!ticker.trim()}
+            disabled={!typed}
+            aria-describedby={trainsOther ? 'train-target' : undefined}
             className="btn-primary"
             style={inlineBtn}
           >
@@ -69,7 +77,7 @@ export default function TickerBar({ onLoad, onTrain, status, apiError, centered 
         {showRetrain && (
           <button
             type="button"
-            onClick={handleTrain}
+            onClick={handleRetrain}
             style={{
               ...inlineBtn,
               background:  'transparent',
@@ -86,6 +94,15 @@ export default function TickerBar({ onLoad, onTrain, status, apiError, centered 
       {apiError && (
         <p style={{ color: '#ff4d4d', fontSize: 11, letterSpacing: '0.04em', marginTop: 8, marginBottom: 0 }}>
           {apiError}
+        </p>
+      )}
+
+      {trainsOther && (
+        <p
+          id="train-target"
+          style={{ color: 'var(--text)', fontSize: 12, letterSpacing: '0.04em', marginTop: 8, marginBottom: 0, overflowWrap: 'anywhere' }}
+        >
+          {`Train Model will train ${typed}, not ${currentTicker}.`}
         </p>
       )}
     </div>

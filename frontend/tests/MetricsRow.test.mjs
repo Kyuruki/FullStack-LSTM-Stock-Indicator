@@ -10,7 +10,7 @@ let vite, MetricsRow
 before(async () => {
   vite = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false },
-    appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true },
+    appType: 'custom', logLevel: 'error', cacheDir: 'node_modules/.vite-test/MetricsRow', optimizeDeps: { noDiscovery: true },
   })
   MetricsRow = (await vite.ssrLoadModule('/src/components/MetricsRow.jsx')).default
 })

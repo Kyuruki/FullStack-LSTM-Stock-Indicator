@@ -67,6 +67,7 @@ export default function ForecastChart({
       width:  containerRef.current.clientWidth,
       height: 300,
       localization,
+      handleScroll: { vertTouchDrag: false }, // a finger moving up or down scrolls the page
     })
     chart.applyOptions({ rightPriceScale: { entireTextOnly: true } })
     chartRef.current = chart

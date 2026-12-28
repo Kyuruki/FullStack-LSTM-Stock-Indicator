@@ -50,6 +50,7 @@ export default function ErrorChart({ dates, error, testRmse, decimals = 2, anima
       width:  containerRef.current.clientWidth,
       height: 200,
       localization,
+      handleScroll: { vertTouchDrag: false }, // a finger moving up or down scrolls the page
     })
     chart.applyOptions({ rightPriceScale: { entireTextOnly: true } })
     chartRef.current = chart

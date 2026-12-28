@@ -1083,4 +1083,144 @@ describe('dashboard', { concurrency: 4 }, () => {
     await app.waitFor(`document.documentElement.dataset.theme === 'light'`, 'the theme did not change')
     assert.deepEqual(await native(), ['light', 'light'])
   })
+
+  // Touches the page like a finger: down at x, y, then up after moving by `dy`
+  const finger = async ({ page }, x, y, dy = 0) => {
+    await page('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    for (let i = 1; dy && i <= 10; i++) {
+      await page('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + dy * i / 10 }] })
+    }
+    await page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+
+  for (const [width, height] of [[320, 568], [390, 844]]) {
+    for (const [i, name] of ['price', 'error', 'forecast'].entries()) {
+      test(`a finger swiping down over the ${name} chart scrolls the page at ${width}px`, async (t) => {
+        const app = await open(t, width)
+        await SCREENS.results(app)
+        await app.page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+        const { x, y, top } = await app.evaluate(`(() => {
+          const plot = document.querySelectorAll('table')[${i}].rows[0].cells[1]
+          plot.scrollIntoView({ block: 'center' })
+          const r = plot.getBoundingClientRect()
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2, top: scrollY }
+        })()`)
+        await finger(app, x, y, 100) // down, as the last chart is at the end of the page
+        await app.waitFor(`scrollY < ${top} - 50`, 'the page stays put')
+      })
+    }
+  }
+
+  test('the cursor ring follows a mouse but does not appear where a finger taps', async (t) => {
+    const app = await open(t, 1280)
+    const ring = () => app.evaluate(`(() => {
+      const { x, y, width } = document.querySelector('div[style*="99999"]').getBoundingClientRect()
+      return [Math.round(x + width / 2), Math.round(y + width / 2)]
+    })()`)
+    await app.evaluate(`addEventListener('click', () => { window.tapped = true })`)
+    await finger(app, 200, 300)
+    await app.waitFor('window.tapped', 'the tap did nothing')
+    await finger(app, 200, 300, 8)
+    await new Promise((r) => setTimeout(r, 1000))
+    assert.deepEqual(await ring(), [-200, -200])
+
+    await app.page('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await app.page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 400, y: 500 })
+    await new Promise((r) => setTimeout(r, 1000))
+    assert.deepEqual(await ring(), [400, 500])
+  })
+
+  describe('with reduced motion', () => {
+    const reduce = ({ page }, value = 'reduce') => page('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value }],
+    })
+    // Whether a canvas looks different after a while
+    const changes = ({ evaluate }, canvas) => evaluate(`(async () => {
+      const before = ${canvas}.toDataURL()
+      await new Promise((r) => setTimeout(r, 400))
+      return ${canvas}.toDataURL() !== before
+    })()`)
+
+    test('the background lines stand still, and still follow the theme and the window', async (t) => {
+      const app = await open(t, 390)
+      const lines = `document.querySelector('canvas[style*="fixed"]')`
+      assert.equal(await changes(app, lines), true, 'the lines should move without the setting')
+      await reduce(app)
+      await new Promise((r) => setTimeout(r, 100))
+      assert.equal(await changes(app, lines), false, 'the lines move')
+
+      const colours = async () => app.evaluate(`(() => {
+        const { data } = ${lines}.getContext('2d').getImageData(0, 0, ${lines}.width, ${lines}.height)
+        let light = 0
+        for (let i = 0; i < data.length; i += 4) if (data[i] > 127) light++
+        return { width: ${lines}.width, light: light / (data.length / 4) }
+      })()`)
+      assert.ok((await colours()).light < 0.5)
+      await app.evaluate(`[...document.querySelectorAll('nav button, #mobile-menu button')].find((b) => /light/i.test(b.textContent)).click()`)
+      await app.page('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true })
+      await new Promise((r) => setTimeout(r, 300))
+      const turned = await colours()
+      assert.equal(turned.width, 844)
+      assert.ok(turned.light > 0.5, 'the background is still dark')
+
+      await reduce(app, 'no-preference')
+      await new Promise((r) => setTimeout(r, 100))
+      assert.equal(await changes(app, lines), true, 'the lines should move again')
+    })
+
+    for (const [width, height] of [[320, 568], [390, 844]]) {
+      test(`the background canvas returns to the portrait size after rotating with results at ${width}px`, async (t) => {
+        const app = await open(t, width)
+        await app.page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+        await reduce(app)
+        await SCREENS.results(app)
+        const size = () => app.evaluate(`(() => {
+          const canvas = document.querySelector('canvas[style*="fixed"]')
+          const rect = canvas.getBoundingClientRect()
+          return {
+            viewport: [innerWidth, innerHeight],
+            bitmap: [canvas.width, canvas.height],
+            css: [Math.round(rect.width), Math.round(rect.height)],
+          }
+        })()`)
+        await app.page('Emulation.setDeviceMetricsOverride', { width: height, height: width, deviceScaleFactor: 1, mobile: true })
+        await app.waitFor(`document.querySelector('table').getBoundingClientRect().width > ${width}`, 'charts did not widen in landscape')
+        assert.deepEqual(await size(), { viewport: [height, width], bitmap: [height, width], css: [height, width] })
+
+        await app.page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+        await app.waitFor(`document.querySelector('table').getBoundingClientRect().width < ${width}`, 'charts did not shrink in portrait')
+        await new Promise((r) => setTimeout(r, 300))
+        assert.deepEqual(await size(), { viewport: [width, height], bitmap: [width, height], css: [width, height] })
+      })
+    }
+
+    for (const when of ['before', 'while']) test(`the charts are drawn at once, turned on ${when} they are drawn`, async (t) => {
+      const app = await open(t, 390)
+      if (when === 'before') await reduce(app)
+      const dates = Array.from({ length: 300 }, (_, i) => new Date(Date.UTC(2023, 0, 2 + i)).toISOString().slice(0, 10))
+      const actual = dates.map((_, i) => 100 + 10 * Math.sin(i / 9))
+      await app.backend({ predict: {
+        ...PREDICTION, dates, actual, predicted: actual.map((v) => v + 1), error: actual.map(() => 1),
+        last_known_date: '2023-12-01', last_known_close: 101,
+        forecast_dates: ['2023-12-04', '2023-12-05'], forecast: [102, 103],
+      } })
+      await SCREENS.results(app)
+      if (when === 'while') await reduce(app)
+      // Point by point, 300 of them take over nine seconds
+      const plot = (i) => `document.querySelectorAll('table')[${i}].rows[0].cells[1].querySelector('canvas')`
+      const end = Date.now() + 4000
+      for (const i of [0, 1, 2]) {
+        while (await changes(app, plot(i))) assert.ok(Date.now() < end, `chart ${i + 1} is still being drawn`)
+      }
+      const colours = await app.evaluate(`[0, 1, 2].map((i) => {
+        const canvas = document.querySelectorAll('table')[i].rows[0].cells[1].querySelector('canvas')
+        const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+        let count = 0
+        for (let p = 0; p < data.length; p += 4) if (Math.max(...data.slice(p, p + 3)) - Math.min(...data.slice(p, p + 3)) > 80) count++
+        return count
+      })`)
+      assert.ok(colours.every((count) => count > 100), `a chart has no line: ${colours}`)
+    })
+  })
 })

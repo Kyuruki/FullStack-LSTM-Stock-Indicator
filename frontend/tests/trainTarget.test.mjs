@@ -28,7 +28,8 @@ let vite, react, DashboardPage, requests, untrained, offline, trainError
 
 before(async () => {
   vite = await createServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
+    // No file watcher: it would use, and disturb, the made-up clock
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: 'custom', logLevel: 'error', cacheDir: 'node_modules/.vite-test/trainTarget', optimizeDeps: { noDiscovery: true },
     plugins: [{
       name: 'react-stub',
@@ -48,7 +49,7 @@ beforeEach(() => {
   requests = []
   untrained = offline = false
   trainError = null
-  mock.timers.enable({ apis: ['setInterval'] })
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   globalThis.window = {} // no Notification support
   const watchlist = JSON.stringify({ pinned: ['CHIP', 'OTHER'], recents: [] })
   globalThis.localStorage = { getItem: () => watchlist, setItem() {} }
@@ -113,6 +114,13 @@ async function press(label) {
 async function submit() {
   page().find((el) => el.type === 'form').props.onSubmit({ preventDefault() {} })
   for (let i = 0; i < 5; i++) await settle()
+}
+/** Lets the page ask twice more what became of a training request that got no answer. */
+async function giveUp() {
+  for (let i = 0; i < 2; i++) {
+    mock.timers.tick(2000)
+    for (let j = 0; j < 5; j++) await settle()
+  }
 }
 const trained = () => requests.filter((r) => r.startsWith('/train'))
 
@@ -220,7 +228,7 @@ test('a chip that fails to load is the ticker that Load and Train Model retry', 
   assert.doesNotMatch(pageText(), /will train/)
   await press('Load')
   await press('Train Model')
-  assert.deepEqual(requests, ['/predict CHIP', '/predict CHIP', '/train CHIP'])
+  assert.deepEqual(requests, ['/predict CHIP', '/predict CHIP', '/train CHIP', '/status CHIP'])
 })
 
 for (const label of ['Retrain', 'Train Model']) {
@@ -230,6 +238,7 @@ for (const label of ['Retrain', 'Train Model']) {
     type(label === 'Retrain' ? '' : 'chip')
     offline = true
     await press(label)
+    await giveUp()
     assert.match(pageText(), /Cannot reach backend/)
     assert.match(pageText(), /Stock Forecast: CHIP/)
     offline = false

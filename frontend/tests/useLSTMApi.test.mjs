@@ -12,14 +12,16 @@ const reactStub = `
   }
   export const useRef = (current) => ({ current })
   export const useCallback = (fn) => fn
-  export const useEffect = () => {}
+  export const cleanups = []
+  export const useEffect = (effect) => { cleanups.push(effect()) }
 `
 
-let vite, useLSTMApi, values, api, requests
+let vite, useLSTMApi, values, cleanups, api, requests
 
 before(async () => {
   vite = await createServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
+    // No file watcher: it would use, and disturb, the made-up clock
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: 'custom', logLevel: 'error', cacheDir: 'node_modules/.vite-test/useLSTMApi', optimizeDeps: { noDiscovery: true },
     plugins: [{
       name: 'react-stub',
@@ -31,19 +33,25 @@ before(async () => {
       load: (id) => (id === '/react-stub.js' ? reactStub : null),
     }],
   })
-  values = (await vite.ssrLoadModule('/react-stub.js')).values
+  ;({ values, cleanups } = await vite.ssrLoadModule('/react-stub.js'))
   useLSTMApi = (await vite.ssrLoadModule('/src/hooks/useLSTMApi.js')).useLSTMApi
 })
 after(() => vite?.close())
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ['setInterval'] })
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  mock.method(AbortSignal, 'timeout', () => { throw new TypeError('not a function, as in older browsers') })
   globalThis.window = {} // no Notification support
   requests = []
-  mock.method(globalThis, 'fetch', (url) => new Promise((resolve, reject) => {
-    requests.push({ path: url.replace('http://localhost:8000', ''), resolve, reject })
+  mock.method(globalThis, 'fetch', (url, { signal } = {}) => new Promise((resolve, reject) => {
+    const request = { path: url.replace('http://localhost:8000', ''), resolve, reject }
+    requests.push(request)
+    signal?.addEventListener('abort', () => {
+      requests = requests.filter((r) => r !== request)
+      reject(signal.reason)
+    })
   }))
-  values.length = 0
+  values.length = cleanups.length = 0
   api = useLSTMApi()
 })
 afterEach(() => {
@@ -57,6 +65,10 @@ const screen = () => {
   return { shown: data?.ticker ?? null, status, apiError, currentTicker }
 }
 const settle = () => new Promise((resolve) => setImmediate(resolve))
+async function pass(seconds) {
+  mock.timers.tick(seconds * 1000)
+  await settle()
+}
 
 /** Take the oldest unanswered request for this path. */
 function pending(path) {
@@ -71,6 +83,15 @@ async function reply(path, body, status = 200) {
 async function fail(path) {
   pending(path).reject(new Error('network'))
   await settle()
+}
+/** The backend cannot be reached: not for the /train request, and not to ask what became of it. */
+async function failTrain(ticker) {
+  await fail(`/train?ticker=${ticker}`)
+  await fail(`/status?ticker=${ticker}`)
+  for (let i = 0; i < 2; i++) {
+    await pass(2)
+    await fail(`/status?ticker=${ticker}`)
+  }
 }
 async function poll(ticker, body) {
   mock.timers.tick(2000)
@@ -205,7 +226,7 @@ test('a failed train request for A leaves B selected', async () => {
   api.trainTicker('A')
   api.loadTicker('B')
   await reply('/predict?ticker=B', scores('B'))
-  await fail('/train?ticker=A')
+  await failTrain('A')
   assert.deepEqual(screen(), B_SHOWN)
 })
 
@@ -220,13 +241,17 @@ test('a late status reply for A does not stop polling for B', async () => {
   assert.deepEqual(screen(), { shown: null, status: 'training', apiError: null, currentTicker: 'B' })
 })
 
-test('a late train reply for A does not start polling over B', async () => {
+test('a late train reply for A follows A without disturbing B', async () => {
   api.trainTicker('A')
   api.trainTicker('B')
   await reply('/train?ticker=B', { status: 'started' })
   await reply('/train?ticker=A', { status: 'started' })
   mock.timers.tick(2000)
-  assert.deepEqual(requests.map((r) => r.path), ['/status?ticker=B'])
+  assert.deepEqual(requests.map((r) => r.path).sort(), ['/status?ticker=A', '/status?ticker=B'])
+  await reply('/status?ticker=B', { status: 'training', progress: 10 })
+  await reply('/status?ticker=A', { status: 'training', progress: 70 })
+  assert.deepEqual(screen(), { ...A_TRAINING, currentTicker: 'B' })
+  assert.equal(values[2], 10)
 })
 
 const A_SHOWN = { shown: 'A', status: 'complete', apiError: null, currentTicker: 'A' }
@@ -242,8 +267,10 @@ async function failPoll(ticker) {
 }
 /** No more requests are sent, however long the page stays open. */
 function assertQuiet() {
-  mock.timers.tick(60000)
   assert.deepEqual(requests.map((r) => r.path), [])
+  const sent = fetch.mock.callCount()
+  mock.timers.tick(60000)
+  assert.equal(fetch.mock.callCount(), sent)
 }
 
 test('training already complete at the first poll loads its scores once', async () => {
@@ -272,7 +299,7 @@ test('a rejected retrain does not present the previous model as newly trained', 
 
 test('a train request that cannot reach the backend is an error, not the start page', async () => {
   api.trainTicker('A')
-  await fail('/train?ticker=A')
+  await failTrain('A')
   assert.deepEqual(screen(), {
     shown: null, status: 'error', apiError: 'Cannot reach backend. Is it running on port 8000?', currentTicker: 'A',
   })
@@ -444,7 +471,7 @@ test('a slow poll can still report that training finished', async () => {
 })
 
 const RETRAIN_FAILURES = {
-  'cannot reach the backend': [() => fail('/train?ticker=A'), 'Cannot reach backend. Is it running on port 8000?'],
+  'cannot reach the backend': [() => failTrain('A'), 'Cannot reach backend. Is it running on port 8000?'],
   'is rejected': [() => reply('/train?ticker=A', { detail: 'Training unavailable' }, 503), 'Training unavailable'],
   'fails while training': [async () => {
     await reply('/train?ticker=A', { status: 'started' })
@@ -478,7 +505,7 @@ test('a failed training of B does not show the results of A', async () => {
   api.loadTicker('A')
   await reply('/predict?ticker=A', scores('A'))
   api.trainTicker('B')
-  await fail('/train?ticker=B')
+  await failTrain('B')
   assert.equal(screen().shown, null)
   assert.equal(screen().currentTicker, 'B')
 })
@@ -501,7 +528,7 @@ test('results from before a finished retrain do not come back later', async () =
   await fail('/predict?ticker=A') // trained, but the new results did not arrive
   assert.equal(screen().shown, null)
   api.trainTicker('A')
-  await fail('/train?ticker=A')
+  await failTrain('A')
   assert.equal(screen().shown, null)
 })
 
@@ -609,7 +636,7 @@ test('a first training that fails after going back to it ends with its error', a
 
 for (const [name, refuse] of [
   ['rejected', () => reply('/train?ticker=A', { detail: 'Training unavailable' }, 503)],
-  ['lost', () => fail('/train?ticker=A')],
+  ['lost', () => failTrain('A')],
 ]) {
   test(`a train request ${name} while B is shown does not leave A looking like it is training`, async () => {
     api.trainTicker('A')
@@ -649,7 +676,7 @@ test('a finished training is remembered when another one finishes, or a new one 
 
 for (const [name, refuse, reason] of [
   ['refused', () => reply('/train?ticker=A', { detail: 'Training unavailable' }, 503), 'Training unavailable'],
-  ['lost', () => fail('/train?ticker=A'), OFFLINE],
+  ['lost', () => failTrain('A'), OFFLINE],
 ]) {
   test(`a train request ${name} after its ticker was loaded again is reported beside those results`, async () => {
     await reloadBeforeTrainReply()
@@ -659,3 +686,310 @@ for (const [name, refuse, reason] of [
     assert.equal(values[0].test_rmse, 8)
   })
 }
+
+// ── More than one training ───────────────────────────────────────────────────
+
+/** Start A's first training, then B's, so that B is on the page and both are running. */
+async function trainBoth() {
+  await startTraining('A')
+  await startTraining('B')
+}
+/** One round of polls, answered for each ticker given. */
+async function pollAll(replies) {
+  mock.timers.tick(2000)
+  assert.deepEqual(requests.map((r) => r.path).sort(), Object.keys(replies).map((t) => `/status?ticker=${t}`))
+  for (const [ticker, body] of Object.entries(replies)) await reply(`/status?ticker=${ticker}`, body)
+}
+const running = (progress) => ({ status: 'training', progress })
+
+test('a second training keeps its own progress, and going back to the first shows that one', async () => {
+  await trainBoth()
+  await pollAll({ A: running(60), B: running(10) })
+  assert.deepEqual(screen(), { ...A_TRAINING, currentTicker: 'B' })
+  assert.equal(values[2], 10)
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained' })
+  assert.deepEqual(screen(), A_TRAINING)
+  assert.equal(values[2], 60)
+  await pollAll({ A: running(70), B: running(20) })
+  assert.equal(values[2], 70)
+  await pollAll({ A: { status: 'complete' }, B: running(30) })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+  await pollAll({ B: { status: 'complete' } })
+  assert.deepEqual(screen(), A_SHOWN)
+  assertQuiet()
+})
+
+test('a first training that finishes during the second leaves the second on the page', async () => {
+  await trainBoth()
+  await pollAll({ A: { status: 'complete' }, B: running(10) })
+  assert.deepEqual(screen(), { ...A_TRAINING, currentTicker: 'B' })
+  await pollAll({ B: { status: 'complete' } })
+  await reply('/predict?ticker=B', scores('B'))
+  assert.deepEqual(screen(), B_SHOWN)
+  assertQuiet()
+})
+
+for (const [name, finish, apiError] of [
+  ['fails', () => pollAll({ A: { status: 'error', error_message: 'boom' }, B: running(10) }), 'Training failed: boom'],
+  ['is interrupted', () => pollAll({ A: { status: 'idle' }, B: running(10) }), 'Training was interrupted. The backend may have restarted.'],
+  ['loses its connection', async () => {
+    for (let i = 0; i < 3; i++) {
+      mock.timers.tick(2000)
+      await fail('/status?ticker=A')
+      await reply('/status?ticker=B', running(10))
+    }
+  }, 'Lost connection to backend during training'],
+]) {
+  test(`a first training that ${name} during the second says so when its ticker is opened again`, async () => {
+    await trainBoth()
+    await finish()
+    assert.deepEqual(screen(), { ...A_TRAINING, currentTicker: 'B' })
+    api.loadTicker('A')
+    await fail('/predict?ticker=A') // not seen yet, so it is kept for the next try
+    api.loadTicker('A')
+    await reply('/predict?ticker=A', { status: 'untrained' })
+    assert.deepEqual(screen(), { shown: null, status: 'untrained', apiError, currentTicker: 'A' })
+    api.loadTicker('A') // said once
+    await reply('/predict?ticker=A', { status: 'untrained' })
+    assert.equal(screen().apiError, null)
+    await pollAll({ B: { status: 'error' } })
+    assertQuiet()
+  })
+}
+
+test('a new training of a ticker replaces its earlier failure and its earlier polling', async () => {
+  await startTraining('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  await poll('A', { status: 'error', error_message: 'boom' })
+  await startTraining('A')
+  await startTraining('A') // already running: still one poll at a time
+  await pollAll({ A: { status: 'complete' } })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+  assertQuiet()
+})
+
+// ── Lost answers to /train ───────────────────────────────────────────────────
+
+test('a training whose /train answer is lost is followed to its result', async () => {
+  const started = api.trainTicker('A')
+  await fail('/train?ticker=A')
+  assert.deepEqual(screen(), A_TRAINING)
+  await reply('/status?ticker=A', running(20))
+  assert.equal(await started, true)
+  assert.equal(values[2], 20)
+  await poll('A', { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+  assertQuiet()
+})
+
+test('a training whose /train answer is lost is found even if the next answers are lost too', async () => {
+  api.trainTicker('A')
+  await fail('/train?ticker=A')
+  await fail('/status?ticker=A')
+  await pass(2)
+  await reply('/status?ticker=A', { detail: 'Internal Server Error' }, 500)
+  await pass(2)
+  await reply('/status?ticker=A', running(20))
+  assert.deepEqual(screen(), A_TRAINING)
+  await pollAll({ A: running(30) })
+  assert.equal(values[2], 30)
+})
+
+test('a /train request that never arrived is an error, with the earlier results', async () => {
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A', 7))
+  const started = api.trainTicker('A')
+  await fail('/train?ticker=A')
+  await reply('/status?ticker=A', { status: 'idle' })
+  assert.equal(await started, false)
+  assert.deepEqual(screen(), { shown: 'A', status: 'error', apiError: 'The training did not start. Try again.', currentTicker: 'A' })
+  assertQuiet()
+})
+
+test('after a lost /train answer, a finished training is not presented as the new one', async () => {
+  api.trainTicker('A')
+  await fail('/train?ticker=A')
+  await reply('/status?ticker=A', { status: 'complete' }) // this may be the training before
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), { ...A_SHOWN, apiError: 'The training request got no answer, so these may still be the earlier results.' })
+  assertQuiet()
+})
+
+test('after a lost /train answer, a failed training is given as the latest known one', async () => {
+  api.trainTicker('A')
+  await fail('/train?ticker=A')
+  await reply('/status?ticker=A', { status: 'error', error_message: 'boom' })
+  assert.deepEqual(screen(), {
+    shown: null, status: 'error', apiError: 'The training request got no answer. The latest training of A failed: boom', currentTicker: 'A',
+  })
+  assertQuiet()
+})
+
+test('a lost /train answer for A is sorted out while B is shown', async () => {
+  api.trainTicker('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  await fail('/train?ticker=A')
+  await reply('/status?ticker=A', running(20))
+  assert.deepEqual(screen(), B_SHOWN)
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained' })
+  assert.deepEqual(screen(), A_TRAINING)
+  assert.equal(values[2], 20)
+})
+
+test('a finished training found after a lost /train answer does not replace B', async () => {
+  api.trainTicker('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  await fail('/train?ticker=A')
+  await reply('/status?ticker=A', { status: 'complete' })
+  assert.deepEqual(screen(), B_SHOWN)
+  assertQuiet()
+})
+
+test('after a lost /train answer, results loaded meanwhile are not loaded a second time', async () => {
+  api.trainTicker('A')
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A', 8))
+  await fail('/train?ticker=A')
+  await reply('/status?ticker=A', { status: 'complete' })
+  assert.equal(values[0]?.test_rmse, 8)
+  assert.match(screen().apiError, /got no answer/)
+  assertQuiet()
+})
+
+test('a refused training with an empty error body is not taken for a lost answer', async () => {
+  api.trainTicker('A')
+  await reply('/train?ticker=A', null, 500)
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: 'Could not start training', currentTicker: 'A' })
+  assertQuiet()
+})
+
+test('a training failure is still told after the load it arrived in fails too', async () => {
+  await startTraining('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  api.loadTicker('A')
+  await poll('A', { status: 'error', error_message: 'boom' })
+  await fail('/predict?ticker=A')
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained' })
+  assert.deepEqual(screen(), { shown: null, status: 'untrained', apiError: 'Training failed: boom', currentTicker: 'A' })
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained' })
+  assert.equal(screen().apiError, null) // told once
+})
+
+test('trying again while a lost /train answer is being sorted out leaves one poll', async () => {
+  api.trainTicker('A')
+  await fail('/train?ticker=A')
+  const older = pending('/status?ticker=A')
+  await startTraining('A')
+  await answer(older, { status: 'idle' })
+  assert.deepEqual(screen(), A_TRAINING)
+  await pollAll({ A: running(5) })
+})
+
+// ── A backend that never answers ─────────────────────────────────────────────
+
+const TOO_SLOW = 'The backend took too long to answer. Try again, or restart it.'
+
+test('a load that is never answered ends with an error after three minutes', async () => {
+  const load = api.loadTicker('A')
+  await pass(179)
+  assert.equal(screen().status, 'loading')
+  await pass(1)
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: TOO_SLOW, currentTicker: 'A' })
+  assert.equal(await load, false)
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A'))
+  await pass(600)
+  assert.deepEqual(screen(), A_SHOWN)
+})
+
+test('a load answered only with headers ends with an error too', async () => {
+  api.loadTicker('A')
+  const { signal } = globalThis.fetch.mock.calls.at(-1).arguments[1]
+  pending('/predict?ticker=A').resolve({ ok: true, status: 200, json: () => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('body aborted', 'AbortError')))
+  }) })
+  await settle()
+  await pass(180)
+  assert.equal(screen().apiError, TOO_SLOW)
+})
+
+test('a load of A that runs out of time does not replace B', async () => {
+  api.loadTicker('A')
+  await pass(10)
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  await pass(180)
+  assert.deepEqual(screen(), B_SHOWN)
+})
+
+test('a /train request that is never answered is asked about, then ends with an error', async () => {
+  api.trainTicker('A')
+  await pass(29)
+  assert.deepEqual(requests.map((r) => r.path), ['/train?ticker=A'])
+  await pass(1)
+  assert.deepEqual(requests.map((r) => r.path), ['/status?ticker=A'])
+  assert.deepEqual(screen(), A_TRAINING)
+  await pass(30)
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: TOO_SLOW, currentTicker: 'A' })
+  assertQuiet()
+})
+
+test('a training whose backend stops answering ends with an error', async () => {
+  await startTraining('A')
+  for (let i = 0; i < 45; i++) await pass(2)
+  assert.deepEqual(screen(), A_TRAINING)
+  for (let i = 0; i < 5; i++) await pass(2)
+  assert.deepEqual(screen(), LOST)
+  for (let i = 0; i < 20; i++) await pass(2)
+  assert.deepEqual(requests, [])
+})
+
+test('one long silence, longer than a status request may take, does not end a training', async () => {
+  await startTraining('A')
+  for (let i = 0; i < 25; i++) await pass(2) // 50 seconds
+  requests.length = 0
+  await poll('A', { status: 'training', progress: 70 })
+  assert.deepEqual(screen(), A_TRAINING)
+  await poll('A', { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.equal(screen().shown, 'A')
+})
+
+// ── Leaving the page ─────────────────────────────────────────────────────────
+
+const leave = () => cleanups.forEach((cleanup) => cleanup?.())
+
+test('leaving the page stops following every training', async () => {
+  await trainBoth()
+  leave()
+  assertQuiet()
+})
+
+test('an answer to /train after leaving the page starts no polling', async () => {
+  api.trainTicker('A')
+  leave()
+  await reply('/train?ticker=A', { status: 'started' })
+  assertQuiet()
+})
+
+test('a lost answer to /train is not asked about after leaving the page', async () => {
+  api.trainTicker('A')
+  api.trainTicker('B')
+  await fail('/train?ticker=B')
+  await fail('/status?ticker=B')
+  leave()
+  await fail('/train?ticker=A')
+  await pass(2)
+  assertQuiet()
+})

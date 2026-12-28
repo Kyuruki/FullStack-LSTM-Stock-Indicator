@@ -45,7 +45,7 @@ before(async () => {
   globalThis.document = { addEventListener() {}, removeEventListener() {} }
   vite = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false },
-    appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true },
+    appType: 'custom', logLevel: 'error', cacheDir: 'node_modules/.vite-test/lastKnownClose', optimizeDeps: { noDiscovery: true },
     plugins: [{
       name: 'stubs',
       enforce: 'pre',

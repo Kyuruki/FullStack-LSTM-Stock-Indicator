@@ -317,8 +317,8 @@ describe('charts', { concurrency: 4 }, () => {
     })
   }
 
-  test('RMSE cards are wide enough for prices far under a cent', async () => {
-    for (const price of [0.0000123, 0.000000123]) {
+  test('RMSE cards are wide enough for prices far under a cent or very high', async () => {
+    for (const price of [0.0000123, 0.000000123, 750000, 16000000, 140000000]) {
       await charts(320, reply({ price }), async ({ resize, evaluate }) => {
         for (const width of [320, 360, 390, 1280]) {
           await resize(width)

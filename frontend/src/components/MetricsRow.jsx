@@ -44,6 +44,10 @@ export default function MetricsRow({
   const comparable =
     evaluation?.scaler_fit === 'training_only' && baselineRmse != null && dates?.length > 0
 
+  // Prices far under a cent, or very high ones, do not fit two cards on a phone
+  const shown = comparable ? [testRmse, baselineRmse] : [trainRmse, testRmse]
+  const wide  = decimals > 2 || shown.some((rmse) => rmse.toFixed(decimals).length > 7)
+
   return (
     <section aria-labelledby="evaluation-heading" style={{ margin: '16px 0 32px' }}>
       <h3
@@ -56,8 +60,7 @@ export default function MetricsRow({
       <div
         style={{
           display:             'grid',
-          // Prices under a cent have many digits and need wider cards
-          gridTemplateColumns: `repeat(auto-fit, minmax(${decimals > 2 ? 220 : 140}px, 1fr))`,
+          gridTemplateColumns: `repeat(auto-fit, minmax(${wide ? 220 : 140}px, 1fr))`,
           gap:                 16,
           maxWidth:            560,
         }}

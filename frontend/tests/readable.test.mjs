@@ -382,6 +382,16 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.equal(await announced(), 'Training failed')
   })
 
+  for (const width of [320, 390, 1280]) {
+    test(`an error is as large as the notes and fits the page at ${width}px`, async (t) => {
+      const app = await open(t, width)
+      await SCREENS['a failed retrain'](app)
+      const size = (selector) => app.evaluate(`getComputedStyle(document.querySelector('main ${selector}')).fontSize`)
+      assert.equal(await size('[role=alert] p'), await size('section p:last-child'))
+      assert.equal(await app.evaluate(`document.documentElement.scrollWidth`), width)
+    })
+  }
+
   test('a training that cannot reach the backend can be tried again', async (t) => {
     const app = await open(t, 390)
     await SCREENS.results(app)

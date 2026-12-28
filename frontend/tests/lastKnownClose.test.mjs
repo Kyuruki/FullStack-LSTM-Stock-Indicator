@@ -28,7 +28,7 @@ const stubs = {
           }
         },
         applyOptions() {},
-        timeScale: () => ({ fitContent() { drawn.done() } }),
+        timeScale: () => ({ fitContent() { drawn.done() }, subscribeVisibleLogicalRangeChange() {} }),
       }
     }
   `,

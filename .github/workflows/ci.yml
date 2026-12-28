@@ -51,7 +51,7 @@ jobs:
       - run: npm run build
 
   navbar:
-    name: Navbar browser tests
+    name: Browser tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -65,5 +65,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
-      # Uses the Chrome that comes with the runner image. npm test leaves this file out.
+      # Uses the Chrome that comes with the runner image. npm test leaves these files out.
       - run: node --test tests/Navbar.test.mjs
+      - run: node --test tests/chartLabels.test.mjs

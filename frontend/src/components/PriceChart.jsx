@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createChart, ColorType, LineSeries } from 'lightweight-charts'
 import { animateChartData } from '../utils/animateChartData'
+import { clearAxisLabels } from '../utils/clearAxisLabels'
 import { useThemeValue } from '../hooks/useTheme'
 
 const CHART_THEMES = {
@@ -41,11 +42,14 @@ export default function PriceChart({ dates, actual, predicted, animationSpeed = 
   useEffect(() => {
     if (!containerRef.current || !dates?.length) return
 
+    const localization = { tickmarksPriceFormatter: clearAxisLabels(() => [actualSeries, predSeries]) }
     const chart = createChart(containerRef.current, {
       ...CHART_THEMES[themeRef.current],
       width:  containerRef.current.clientWidth,
       height: 300,
+      localization,
     })
+    chart.applyOptions({ rightPriceScale: { entireTextOnly: true } })
     chartRef.current = chart
 
     const actualSeries = chart.addSeries(LineSeries, { color: '#00d4ff', lineWidth: 2, title: 'Actual' })
@@ -57,14 +61,27 @@ export default function PriceChart({ dates, actual, predicted, animationSpeed = 
 
     let done = 0
     function onSeriesDone() {
-      if (++done === 2) chart.timeScale().fitContent()
+      if (++done < 2) return
+      // Fixed edges make the library move the outer dates inwards instead of cutting them off.
+      chart.applyOptions({ timeScale: { fixLeftEdge: true, fixRightEdge: true } })
+      // Tags follow the newest visible price, but the library only re-labels the axis when the
+      // price range changes. Setting the formatter again makes it do so.
+      const relabel = () => chart.applyOptions({ localization })
+      relabel()
+      chart.timeScale().subscribeVisibleLogicalRangeChange(relabel)
+      chart.timeScale().fitContent()
     }
 
     const cancelActual = animateChartData(actualSeries, actualData, animationSpeed, onSeriesDone)
     const cancelPred   = animateChartData(predSeries,   predData,   animationSpeed, onSeriesDone)
 
     const ro = new ResizeObserver(() => {
-      if (containerRef.current) chart.applyOptions({ width: containerRef.current.clientWidth })
+      const width = containerRef.current?.clientWidth
+      if (!width || width === chart.options().width) return
+      // Keep the same dates in view: all of them, or the ones the user zoomed or panned to
+      const range = chart.timeScale().getVisibleLogicalRange()
+      chart.applyOptions({ width })
+      if (range) chart.timeScale().setVisibleLogicalRange(range)
     })
     ro.observe(containerRef.current)
 

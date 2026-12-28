@@ -80,17 +80,24 @@ html, body {
   cursor: pointer;
 }
 
-.btn-primary:disabled {
+.btn-primary:disabled,
+.btn-primary[aria-disabled="true"] {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-.btn-primary:focus-visible {
+/* A busy button can keep the focus: still grey, but its outline must be visible */
+.btn-primary[aria-disabled="true"]:focus-visible {
+  opacity: 0.5;
+}
+
+/* The browser's own outline is too dark to see on the dark theme */
+button:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled, [aria-disabled="true"]) {
   opacity: 0.85;
 }
 

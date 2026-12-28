@@ -78,6 +78,7 @@ export default function ExportButton({
     <div ref={wrapperRef} style={{ position: 'relative', display: 'inline-block' }}>
       <button
         onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
         style={{
           background:    'var(--bg)',
           border:        '1px solid var(--text)',

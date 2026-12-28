@@ -237,3 +237,13 @@ for (const label of ['Retrain', 'Train Model']) {
     assert.deepEqual(trained(), ['/train CHIP', '/train CHIP'])
   })
 }
+
+test('while a training runs, nothing in the ticker bar sends another request', async () => {
+  await press('CHIP')
+  await press('Retrain')
+  requests = []
+  await press('Load')
+  await press('Train Model')
+  await submit() // Enter in the ticker box
+  assert.deepEqual(requests, [])
+})

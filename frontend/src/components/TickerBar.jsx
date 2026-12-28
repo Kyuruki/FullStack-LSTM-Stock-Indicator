@@ -1,16 +1,18 @@
+import { ignoreHeldEnter } from '../utils/ignoreHeldEnter'
+
 /** `ticker` is the text in the box; `currentTicker` is the ticker the page shows. */
 export default function TickerBar({
-  ticker, setTicker, currentTicker, onLoad, onTrain, status, apiError, centered = false,
+  ticker, setTicker, currentTicker, onLoad, onTrain, status, apiError, inputRef, centered = false,
 }) {
   const typed = ticker.trim().toUpperCase()
 
   function handleLoad(e) {
     e.preventDefault()
-    if (typed) onLoad(typed)
+    if (typed && !isTraining) onLoad(typed)
   }
 
   function handleTrain() {
-    if (typed) onTrain(typed)
+    if (typed && !isTraining) onTrain(typed)
   }
 
   function handleRetrain() {
@@ -40,45 +42,36 @@ export default function TickerBar({
     <div style={{ marginBottom: centered ? 0 : 24 }}>
       <form
         onSubmit={handleLoad}
+        onKeyDown={ignoreHeldEnter}
         style={centered
           ? { display: 'flex', flexDirection: 'column', gap: 12 }
           : { display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }
         }
       >
+        {/* While busy these are read-only or aria-disabled, because disabling drops the keyboard focus */}
         <input
+          ref={inputRef}
           type="text"
           value={ticker}
           onChange={(e) => setTicker(e.target.value)}
           placeholder="^GSPC"
           aria-label="Ticker"
-          disabled={isTraining}
+          readOnly={isTraining}
           className="input-editorial"
           style={centered ? {} : { width: 200 }}
         />
         <button
           type="submit"
-          disabled={isTraining || !typed}
+          disabled={!typed}
+          aria-disabled={isTraining}
           className="btn-primary"
           style={centered ? undefined : inlineBtn}
         >
           Load
         </button>
 
-        {/* Greyed out while busy, so the page below does not move up and down */}
-        {(canTrain || isTraining) && (
-          <button
-            type="button"
-            onClick={handleTrain}
-            disabled={isTraining || !typed}
-            aria-describedby={trainsOther ? 'train-target' : undefined}
-            className="btn-primary"
-            style={trainBtn}
-          >
-            Train Model
-          </button>
-        )}
-
-        {showRetrain && (
+        {/* One place for both, so React keeps the same button, and the focus on it, when they swap */}
+        {showRetrain ? (
           <button
             type="button"
             onClick={handleRetrain}
@@ -92,6 +85,18 @@ export default function TickerBar({
             }}
           >
             Retrain
+          </button>
+        ) : (canTrain || isTraining) && ( // greyed out while busy, so the page below does not move
+          <button
+            type="button"
+            onClick={handleTrain}
+            disabled={!typed}
+            aria-disabled={isTraining}
+            aria-describedby={trainsOther ? 'train-target' : undefined}
+            className="btn-primary"
+            style={trainBtn}
+          >
+            Train Model
           </button>
         )}
       </form>

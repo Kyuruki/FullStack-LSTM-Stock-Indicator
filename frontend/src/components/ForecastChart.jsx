@@ -30,9 +30,25 @@ const CHART_THEMES = {
   },
 }
 
-export default function ForecastChart({ dates, actual, forecastDates, forecast, animationSpeed = 30 }) {
+// Cyan is too faint on white and deep violet too faint on black, so each theme has its own pair.
+// The dark violet is light enough for the library to put black text on its axis label.
+const LINE_COLORS = {
+  dark:  { actual: '#00d4ff', forecast: '#b39dff' },
+  light: { actual: '#007a99', forecast: '#4a1dff' },
+}
+
+export default function ForecastChart({
+  dates,
+  actual,
+  lastKnownDate,
+  lastKnownClose,
+  forecastDates,
+  forecast,
+  animationSpeed = 30,
+}) {
   const containerRef = useRef(null)
   const chartRef     = useRef(null)
+  const seriesRef    = useRef(null)
   const theme        = useThemeValue()
   const themeRef     = useRef(theme)
   themeRef.current   = theme
@@ -52,25 +68,36 @@ export default function ForecastChart({ dates, actual, forecastDates, forecast, 
     const recentDates  = dates.slice(-window60)
     const recentActual = actual.slice(-window60)
 
-    const actualSeries = chart.addSeries(LineSeries, {
-      color:     '#00d4ff',
-      lineWidth: 2,
-      title:     'Actual',
-    })
-    const forecastSeries = chart.addSeries(LineSeries, {
-      color:     '#4a1dff',
-      lineWidth: 2,
-      lineStyle: LineStyle.Dashed,
-      title:     '7-Day Forecast',
-    })
-
     const actualData = recentDates.map((d, i) => ({ time: d, value: recentActual[i] }))
-    const bridgeDate  = recentDates[recentDates.length - 1]
-    const bridgeValue = recentActual[recentActual.length - 1]
+    // The last known close comes after the evaluated prices. Older responses lack it.
+    if (lastKnownDate != null && lastKnownClose != null) {
+      actualData.push({ time: lastKnownDate, value: lastKnownClose })
+    }
     const forecastData = [
-      { time: bridgeDate, value: bridgeValue },
+      actualData[actualData.length - 1],
       ...forecastDates.map((d, i) => ({ time: d, value: forecast[i] })),
     ]
+
+    // Both lines can end on the same price. One axis label then says it all;
+    // a second would be stacked on top and hide the neighbouring prices.
+    const endPrice = (points) => points[points.length - 1].value.toFixed(2)
+    const sameEnd  = endPrice(actualData) === endPrice(forecastData)
+
+    // The library's price lines cross the whole plot and hide a flat forecast
+    const colors = LINE_COLORS[themeRef.current]
+    const actualSeries = chart.addSeries(LineSeries, {
+      color:            colors.actual,
+      lineWidth:        2,
+      priceLineVisible: false,
+      lastValueVisible: !sameEnd,
+    })
+    const forecastSeries = chart.addSeries(LineSeries, {
+      color:            colors.forecast,
+      lineWidth:        2,
+      lineStyle:        LineStyle.Dashed,
+      priceLineVisible: false,
+    })
+    seriesRef.current = { actual: actualSeries, forecast: forecastSeries }
 
     // Actual animates first, then forecast draws, then fitContent
     const cancelActual = animateChartData(actualSeries, actualData, animationSpeed, () => {
@@ -91,19 +118,48 @@ export default function ForecastChart({ dates, actual, forecastDates, forecast, 
       ro.disconnect()
       chart.remove()
       chartRef.current = null
+      seriesRef.current = null
     }
-  }, [dates, actual, forecastDates, forecast, animationSpeed])
+  }, [dates, actual, lastKnownDate, lastKnownClose, forecastDates, forecast, animationSpeed])
 
   // Theme effect — recolors existing chart, no rebuild, no re-animation
   useEffect(() => {
     chartRef.current?.applyOptions(CHART_THEMES[theme])
+    seriesRef.current?.actual.applyOptions({ color: LINE_COLORS[theme].actual })
+    seriesRef.current?.forecast.applyOptions({ color: LINE_COLORS[theme].forecast })
   }, [theme])
+
+  // Shown beside the heading: a series title would be drawn over the newest points
+  const key = [
+    ['Actual',   `2px solid ${LINE_COLORS[theme].actual}`],
+    ['Forecast', `2px dashed ${LINE_COLORS[theme].forecast}`],
+  ]
 
   return (
     <div style={{ marginBottom: 32 }}>
-      <h3 style={{ color: 'var(--text)', fontSize: 14, fontWeight: 600, marginBottom: 12 }}>
-        7-Day Forecast
-      </h3>
+      <div
+        style={{
+          display:       'flex',
+          flexWrap:      'wrap',
+          alignItems:    'baseline',
+          gap:           '4px 16px',
+          paddingBottom: 12,
+          background:    'var(--bg)',
+          color:         'var(--text)',
+        }}
+      >
+        <h3 style={{ fontSize: 14, fontWeight: 600 }}>
+          7-Day Forecast
+        </h3>
+        <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+          {key.map(([name, line]) => (
+            <span key={name}>
+              <span style={{ display: 'inline-block', width: 16, marginRight: 6, verticalAlign: 'middle', borderTop: line }} />
+              {name}
+            </span>
+          ))}
+        </div>
+      </div>
       <div ref={containerRef} />
     </div>
   )

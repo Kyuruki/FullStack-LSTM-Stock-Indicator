@@ -1,10 +1,13 @@
 """FastAPI backend for the StockSignal LSTM dashboard."""
 
+import os
+import re
 import threading
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from pipeline import is_trained, run_predict, run_training
 
@@ -29,6 +32,36 @@ _DEFAULT_STATE = {
 }
 
 
+# Tickers become weight/scaler file names and state keys, so only the ASCII
+# characters used by Yahoo symbols are allowed (^GSPC, BRK-B, 0700.HK, GC=F,
+# M&M.NS). Dots must separate non-empty parts, which rules out "..".
+_MAX_TICKER_LENGTH = 32
+_TICKER_RE = re.compile(r"\^?[A-Za-z0-9][A-Za-z0-9&_=-]*(?:\.[A-Za-z0-9&_=-]+)*")
+
+# Windows can resolve these stems to devices whatever extension follows, so
+# "CON.DE.pt" is unsafe there. Some are real symbols (CON.DE, PRN.TO), so other
+# platforms still accept them.
+_ON_WINDOWS = os.name == "nt"
+_WINDOWS_DEVICES = frozenset(
+    ["CON", "PRN", "AUX", "NUL"]
+    + [f"{port}{n}" for port in ("COM", "LPT") for n in range(1, 10)]
+)
+
+
+def _normalize_ticker(ticker: str) -> str:
+    """Return the trimmed, upper-case ticker or raise HTTP 400 if not allowed."""
+    ticker = ticker.strip()
+    if len(ticker) > _MAX_TICKER_LENGTH or not _TICKER_RE.fullmatch(ticker):
+        raise HTTPException(status_code=400, detail="Invalid ticker format")
+    ticker = ticker.upper()
+    if _ON_WINDOWS and ticker.split(".", 1)[0] in _WINDOWS_DEVICES:
+        raise HTTPException(
+            status_code=400,
+            detail="Ticker is a reserved device name on this server",
+        )
+    return ticker
+
+
 def _get_state(ticker: str) -> dict:
     return training_state.get(ticker, dict(_DEFAULT_STATE))
 
@@ -43,7 +76,7 @@ def _set_state(ticker: str, **kwargs) -> None:
 @app.get("/predict")
 def predict(ticker: str):
     """Return cached predictions or {status: untrained}."""
-    ticker = ticker.upper()
+    ticker = _normalize_ticker(ticker)
     if not is_trained(ticker):
         return {"status": "untrained"}
 
@@ -66,7 +99,7 @@ def predict(ticker: str):
 @app.post("/train")
 def train(ticker: str):
     """Start background training. No-op if already training for this ticker."""
-    ticker = ticker.upper()
+    ticker = _normalize_ticker(ticker)
     state = _get_state(ticker)
     if state["status"] == "training":
         return {"status": "already_training"}
@@ -98,4 +131,18 @@ def train(ticker: str):
 @app.get("/status")
 def status(ticker: str):
     """Return current training state for a ticker."""
-    return _get_state(ticker.upper())
+    try:
+        ticker = _normalize_ticker(ticker)
+    except HTTPException as exc:
+        # The dashboard polls this body without checking the HTTP code, so
+        # include an error state to make it stop polling.
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                **_DEFAULT_STATE,
+                "status": "error",
+                "error_message": exc.detail,
+                "detail": exc.detail,
+            },
+        )
+    return _get_state(ticker)

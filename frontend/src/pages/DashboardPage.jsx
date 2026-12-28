@@ -14,7 +14,7 @@ import ForecastChart from '../components/ForecastChart'
 
 export default function DashboardPage() {
   const {
-    data, status, progress, trainRmse, testRmse, apiError,
+    data, status, progress, apiError,
     currentTicker, loadTicker, trainTicker,
   } = useLSTMApi()
 
@@ -93,8 +93,11 @@ export default function DashboardPage() {
           )}
 
           <MetricsRow
-            trainRmse={trainRmse}
-            testRmse={testRmse}
+            trainRmse={data?.train_rmse}
+            testRmse={data?.test_rmse}
+            baselineRmse={data?.baseline_rmse}
+            evaluation={data?.evaluation}
+            dates={data?.dates}
             visible={status === 'complete'}
           />
 
@@ -127,6 +130,8 @@ export default function DashboardPage() {
                     actual={data.actual}
                     predicted={data.predicted}
                     residuals={data.error}
+                    lastKnownDate={data.last_known_date}
+                    lastKnownClose={data.last_known_close}
                     forecastDates={data.forecast_dates}
                     forecast={data.forecast}
                   />
@@ -145,6 +150,8 @@ export default function DashboardPage() {
               <ForecastChart
                 dates={data.dates}
                 actual={data.actual}
+                lastKnownDate={data.last_known_date}
+                lastKnownClose={data.last_known_close}
                 forecastDates={data.forecast_dates}
                 forecast={data.forecast}
               />

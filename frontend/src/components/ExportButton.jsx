@@ -7,6 +7,8 @@ export default function ExportButton({
   actual,
   predicted,
   residuals,
+  lastKnownDate,
+  lastKnownClose,
   forecastDates,
   forecast,
 }) {
@@ -43,6 +45,9 @@ export default function ExportButton({
     }
     if (includeForecast) {
       if (includePred) {
+        if (lastKnownDate != null && lastKnownClose != null) {
+          rows.push('', '# Last known close', `${lastKnownDate},${lastKnownClose}`)
+        }
         rows.push('')
         rows.push('# Forecast')
       } else {

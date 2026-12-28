@@ -14,6 +14,9 @@ MOCK_PAYLOAD = {
     "error": [1.1, 0.4],
     "train_rmse": 12.4,
     "test_rmse": 8.7,
+    "baseline_predicted": [184.9, 185.2],
+    "baseline_rmse": 0.67,
+    "evaluation": {"scaler_fit": "training_only", "train_end": "2024-01-01"},
     "forecast_dates": ["2024-01-04", "2024-01-05", "2024-01-06",
                         "2024-01-07", "2024-01-08", "2024-01-09", "2024-01-10"],
     "forecast": [187.0, 188.1, 186.5, 189.2, 190.0, 188.7, 191.1],
@@ -44,6 +47,22 @@ def test_predict_trained_ticker(client):
     assert data["status"] == "complete"
     assert data["ticker"] == "AAPL"
     assert len(data["forecast"]) == 7
+    assert data["baseline_rmse"] == 0.67
+    assert data["evaluation"]["scaler_fit"] == "training_only"
+
+
+def test_predict_legacy_model_has_no_baseline(client):
+    """GET /predict passes the legacy flag through with an empty comparison."""
+    legacy = {**MOCK_PAYLOAD, "baseline_predicted": None, "baseline_rmse": None,
+              "evaluation": {"scaler_fit": "legacy_full_history", "train_end": None}}
+    with patch("main.is_trained", return_value=True), \
+         patch("main.run_predict", return_value=legacy):
+        resp = client.get("/predict?ticker=AAPL")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["evaluation"] == {"scaler_fit": "legacy_full_history", "train_end": None}
+    assert data["baseline_predicted"] is None
+    assert data["baseline_rmse"] is None
 
 
 def test_predict_invalid_ticker_returns_400(client):

@@ -26,6 +26,14 @@ export default function DashboardPage() {
     if (ok) addRecent(ticker)
   }, [loadTicker, addRecent])
 
+  // A trained ticker joins the watchlist like a loaded one. One that is listed already may be
+  // removed while the request waits, so leave that one alone.
+  const handleTrain = async (ticker) => {
+    const listed = items.some((item) => item.ticker === ticker)
+    const started = await trainTicker(ticker)
+    if (started && !listed) addRecent(ticker)
+  }
+
   // The text in the ticker box. Opening a chip puts its ticker there, so Load and
   // Train Model act on the ticker shown rather than on text typed earlier.
   const [tickerText, setTickerText] = useState('')
@@ -75,7 +83,7 @@ export default function DashboardPage() {
           setTicker={setTickerText}
           currentTicker={currentTicker}
           onLoad={handleLoad}
-          onTrain={trainTicker}
+          onTrain={handleTrain}
           status={status}
           trainsOther={trainsOther}
           inputRef={inputRef}

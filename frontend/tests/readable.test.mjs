@@ -1,7 +1,7 @@
 // Draws the real dashboard in an installed Chrome or Edge (headless) with made-up API
 // replies, and checks that its text can be read over the animated lines, that nothing
-// overlaps or jumps when training starts and ends, what a screen reader is told, and where
-// the keyboard focus goes.
+// overlaps or jumps when training starts and ends, what a screen reader is told, where the
+// keyboard focus goes, how easy the ticker chips are to tap, and what the watchlist keeps.
 // Run from frontend/: node --test tests/readable.test.mjs
 // Set CHROME_PATH if the browser is not in a standard location.
 import { describe, test, before, after } from 'node:test'
@@ -96,10 +96,11 @@ const PREDICTION = {
 }
 
 // Runs in the page before the app. `backend` says how each made-up reply behaves.
+// Without a `watchlist`, the page keeps the one that is stored.
 function instrument(theme, prediction, watchlist) {
   localStorage.setItem('theme', theme)
-  localStorage.setItem('watchlist', JSON.stringify(watchlist))
-  window.backend = { predict: prediction, offline: false, status: 'training', hold: false, holdTrain: false }
+  if (watchlist) localStorage.setItem('watchlist', JSON.stringify(watchlist))
+  window.backend = { predict: prediction, offline: false, status: 'training', hold: false, holdTrain: false, refuseTrain: false }
   window.requests = []
   window.fetch = async (address) => {
     const { pathname: path, searchParams } = new URL(address)
@@ -107,15 +108,21 @@ function instrument(theme, prediction, watchlist) {
     while (window.backend.hold && path === '/predict') await new Promise((r) => setTimeout(r, 20))
     while (window.backend.holdTrain && path === '/train') await new Promise((r) => setTimeout(r, 20))
     if (window.backend.offline) throw new TypeError('Failed to fetch')
+    if (window.backend.refuseTrain && path === '/train') {
+      return new Response(JSON.stringify({ detail: 'Invalid ticker format' }), { status: 400 })
+    }
     return new Response(JSON.stringify(path === '/predict' ? window.backend.predict
       : path === '/status' ? { status: window.backend.status, progress: 40 } : { status: 'started' }))
   }
 }
 
-/** Opens the dashboard at `width` and returns what is needed to use and look at it. */
-async function open(t, width, theme = 'dark', watchlist = { pinned: ['AAPL'], recents: ['NVDA'] }) {
-  const { browserContextId } = await send('Target.createBrowserContext')
-  t.after(() => send('Target.disposeBrowserContext', { browserContextId }))
+/**
+ * Opens the dashboard at `width` and returns what is needed to use and look at it.
+ * With `firstTab`, it is a second tab beside that one, with the same stored data.
+ */
+async function open(t, width, theme = 'dark', watchlist = { pinned: ['AAPL'], recents: ['NVDA'] }, firstTab) {
+  const { browserContextId } = firstTab ?? await send('Target.createBrowserContext')
+  if (!firstTab) t.after(() => send('Target.disposeBrowserContext', { browserContextId }))
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
   const page = (method, params) => send(method, params, sessionId)
@@ -165,7 +172,7 @@ async function open(t, width, theme = 'dark', watchlist = { pinned: ['AAPL'], re
   }
   const shows = (text) => waitFor(`document.querySelector('main').innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`, `the page does not show "${text}"`)
   const backend = (changes) => evaluate(`void Object.assign(window.backend, ${JSON.stringify(changes)})`)
-  return { page, evaluate, waitFor, press, type, enter, shows, backend }
+  return { page, evaluate, waitFor, press, type, enter, shows, backend, browserContextId }
 }
 
 // Each screen the dashboard can show, and how a person gets there
@@ -622,5 +629,230 @@ describe('dashboard', { concurrency: 4 }, () => {
     await app.waitFor(`!${mainButton('Export')}`, 'the menu did not close')
     assert.match(await app.evaluate('window.saved'), /-export\.csv$/)
     assert.equal(await app.evaluate(FOCUSED), 'Export ▾')
+  })
+
+  // The tickers of the chips on the page and in storage, pinned ones with a star
+  const CHIPS = `[...document.querySelectorAll('main button')].filter((b) => /^(Unp|P)in /.test(b.ariaLabel))
+    .map((b) => b.ariaLabel.replace(/^Unpin (.*)/, '★$1').replace(/^Pin /, '')).join(' ')`
+  const STORED = `(({ pinned, recents }) => [...pinned.map((t) => '★' + t), ...recents].join(' '))(JSON.parse(localStorage.getItem('watchlist')))`
+  const chipsAre = async (app, expected) => {
+    await app.waitFor(`${CHIPS} === '${expected}'`, `the chips are not ${expected}`)
+      .catch(async (error) => { throw new Error(`${error.message} but ${await app.evaluate(CHIPS)}`) })
+    assert.equal(await app.evaluate(STORED), expected, 'stored')
+  }
+  const tap = (app, name) => app.evaluate(`${mainButton(name)}.click()`)
+
+  test('two tabs keep each other\'s watchlist changes and show them', async (t) => {
+    const one = await open(t, 390)
+    const two = await open(t, 390, 'dark', null, one)
+    await one.type('tsla')
+    await one.press('Load')
+    await chipsAre(one, '★AAPL TSLA NVDA')
+    await chipsAre(two, '★AAPL TSLA NVDA')
+    await tap(two, 'Pin NVDA')
+    await chipsAre(two, '★NVDA ★AAPL TSLA')
+    await chipsAre(one, '★NVDA ★AAPL TSLA')
+    await tap(one, 'Remove AAPL')
+    await chipsAre(two, '★NVDA TSLA')
+  })
+
+  test('a tab that has not heard of another tab\'s changes yet does not undo or repeat them', async (t) => {
+    const app = await open(t, 390)
+    // Storage changed by the page itself sends it no event, just like one still on its way
+    const change = (watchlist) => app.evaluate(`localStorage.setItem('watchlist', '${JSON.stringify(watchlist)}')`)
+    await change({ pinned: ['AAPL', 'MSFT'], recents: ['TSLA', 'NVDA'] })
+    await tap(app, 'Pin NVDA')
+    await chipsAre(app, '★NVDA ★AAPL ★MSFT TSLA')
+    await change({ pinned: ['NVDA', 'MSFT'], recents: ['AAPL', 'TSLA'] })
+    await tap(app, 'Unpin AAPL')
+    await chipsAre(app, '★NVDA ★MSFT AAPL TSLA')
+  })
+
+  for (const [name, stored, expected] of [
+    ['missing', null, ''],
+    ['cut off', '{"pinned":["AAPL"', ''],
+    ['null', 'null', ''],
+    ['another kind of data', '{"pinned":"AAPL"}', ''],
+    ['partly damaged', '{"pinned":["AAPL",null,{}]}', '★AAPL'],
+    ['full of repeats and blanks', '{"pinned":["AAPL","AAPL",""],"recents":["AAPL"," "]}', '★AAPL'],
+  ]) {
+    test(`the dashboard opens and saves when the stored watchlist is ${name}`, async (t) => {
+      const first = await open(t, 390)
+      await first.page('Page.navigate', { url: 'about:blank' }) // so that only the new tab is open
+      const helper = await open(t, 390, 'dark', null, first)
+      await helper.evaluate(stored === null ? `localStorage.removeItem('watchlist')` : `localStorage.setItem('watchlist', ${JSON.stringify(stored)})`)
+      const app = await open(t, 390, 'dark', null, first)
+      assert.equal(await app.evaluate(CHIPS), expected)
+      await app.type('tsla')
+      await app.press('Load')
+      await chipsAre(app, `${expected} TSLA`.trim())
+    })
+  }
+
+  test('a tab keeps its watchlist when the stored one is damaged, and saves it again', async (t) => {
+    const one = await open(t, 390)
+    const two = await open(t, 390, 'dark', null, one)
+    for (const damage of ['{"pinned":', 'null']) {
+      await two.evaluate(`localStorage.setItem('watchlist', '${damage}')`)
+      await new Promise((r) => setTimeout(r, 300)) // the other tab hears of it
+      assert.equal(await one.evaluate(CHIPS), '★AAPL NVDA')
+      await tap(one, 'Pin NVDA')
+      await chipsAre(one, '★NVDA ★AAPL')
+      await tap(one, 'Unpin NVDA')
+      await chipsAre(one, '★AAPL NVDA')
+    }
+  })
+
+  test('a ticker typed and trained without Load joins the watchlist', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.untrained(app)
+    await app.type('tsla')
+    await app.press('Train Model')
+    await app.shows('400 / 1000')
+    await chipsAre(app, '★AAPL TSLA NVDA')
+    // It stays removed if that is what the person wants, also when the results arrive
+    await tap(app, 'Remove TSLA')
+    await app.backend({ status: 'complete', predict: PREDICTION })
+    await app.shows('7-Day Forecast')
+    await chipsAre(app, '★AAPL NVDA')
+  })
+
+  test('a ticker trained while another is opened joins the watchlist too', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.untrained(app)
+    await app.type('tsla')
+    await app.backend({ holdTrain: true })
+    await app.press('Train Model')
+    await app.press('AAPL')
+    await app.shows('No model found')
+    await app.backend({ holdTrain: false })
+    await chipsAre(app, '★AAPL TSLA NVDA')
+  })
+
+  test('a ticker whose training is refused after another was opened does not join the watchlist', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.untrained(app)
+    await app.type('tsla')
+    await app.backend({ holdTrain: true, refuseTrain: true })
+    await app.press('Train Model')
+    await app.press('AAPL')
+    await app.shows('No model found')
+    await app.backend({ holdTrain: false })
+    await new Promise((r) => setTimeout(r, 300))
+    await chipsAre(app, '★AAPL NVDA')
+  })
+
+  test('a ticker removed while its training request waits stays removed', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.results(app)
+    await app.backend({ holdTrain: true, status: 'training' })
+    await app.press('Retrain')
+    await tap(app, 'Remove AAPL')
+    await app.backend({ holdTrain: false })
+    await app.shows('400 / 1000')
+    await chipsAre(app, 'NVDA')
+  })
+
+  test('the watchlist still works, unsaved, when the browser cannot store it', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.untrained(app)
+    await app.evaluate(`Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') }`)
+    await app.type('tsla')
+    await app.press('Train Model')
+    await app.shows('400 / 1000')
+    await app.waitFor(`${CHIPS} === '★AAPL TSLA NVDA'`, 'the trained ticker is missing')
+    await tap(app, 'Pin NVDA')
+    await app.waitFor(`${CHIPS} === '★NVDA ★AAPL TSLA'`, 'the earlier change was lost')
+  })
+
+  test('the theme button still works when the browser cannot store the theme', async (t) => {
+    const app = await open(t, 1280)
+    const themeIs = (theme) => app.waitFor(`document.documentElement.dataset.theme === '${theme}' && !!document.querySelector('input')`, `the page is not shown in the "${theme}" theme`)
+    await app.evaluate(`Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') }`)
+    await app.evaluate(`[...document.querySelectorAll('nav button')].find((b) => /light|dark/i.test(b.innerText)).click()`)
+    await themeIs('light')
+    await app.evaluate(`[...document.querySelectorAll('nav button')].find((b) => /light|dark/i.test(b.innerText)).click()`)
+    await themeIs('')
+  })
+
+  test('unpinning a ticker that another tab removed does not bring it back', async (t) => {
+    const app = await open(t, 390)
+    await app.evaluate(`localStorage.setItem('watchlist', '{"pinned":[],"recents":["NVDA"]}')`)
+    await tap(app, 'Unpin AAPL')
+    await chipsAre(app, 'NVDA')
+  })
+
+  test('a ticker whose training is refused does not join the watchlist until a retry works', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.untrained(app)
+    await app.type('tsla')
+    await app.backend({ refuseTrain: true })
+    await app.press('Train Model')
+    await app.shows('Invalid ticker format')
+    await new Promise((r) => setTimeout(r, 100))
+    await chipsAre(app, '★AAPL NVDA')
+    await app.backend({ refuseTrain: false })
+    await app.press('Train Model')
+    await app.shows('400 / 1000')
+    await chipsAre(app, '★AAPL TSLA NVDA')
+  })
+
+  for (const width of [320, 390, 1280]) {
+    test(`every part of a ticker chip is easy to tap and never hits its neighbour at ${width}px`, async (t) => {
+      const app = await open(t, width, 'dark', { pinned: ['F', 'AAPL', '^GSPC', 'BRK-B'], recents: ['VERYLONGTICKER'.repeat(4), 'BTC-USD', 'T'] })
+      // Points all over the 24 by 24 pixels around each middle, with the button that is hit
+      const problems = await app.evaluate(`(() => {
+        const bad = []
+        for (const b of document.querySelectorAll('main .over-lines > span > button')) {
+          const r = b.getBoundingClientRect()
+          const name = b.ariaLabel || b.textContent
+          if (r.width < 24 || r.height < 24) bad.push(name + ' is ' + r.width + ' by ' + r.height)
+          for (const dx of [-11.5, 0, 11.5]) for (const dy of [-11.5, 0, 11.5]) {
+            const hit = document.elementFromPoint(r.x + r.width / 2 + dx, r.y + r.height / 2 + dy)
+            if (hit !== b) bad.push(name + ' at ' + dx + ',' + dy + ' hits ' + (hit?.ariaLabel || hit?.tagName))
+          }
+        }
+        return bad
+      })()`)
+      assert.deepEqual(problems, [])
+      assert.equal(await app.evaluate(`document.querySelectorAll('main .over-lines > span > button').length`), 21)
+    })
+  }
+
+  test('a finger tap near the edge of a star or × works that one', async (t) => {
+    const app = await open(t, 390)
+    await app.page('Emulation.setTouchEmulationEnabled', { enabled: true })
+    // 11 pixels from the middle, towards the neighbour
+    const touch = async (name, side) => {
+      const [x, y] = await app.evaluate(`(() => {
+        const r = ${mainButton(name)}.getBoundingClientRect()
+        return [r.x + r.width / 2 + ${side * 11}, r.y + r.height / 2]
+      })()`)
+      await app.page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      await app.page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    await touch('Pin NVDA', 1)
+    await chipsAre(app, '★NVDA ★AAPL')
+    await touch('Unpin NVDA', -1)
+    await chipsAre(app, '★AAPL NVDA')
+    await touch('Remove AAPL', -1)
+    await chipsAre(app, 'NVDA')
+    assert.deepEqual(await app.evaluate(`window.requests`), [])
+  })
+
+  test('scroll bars and form controls follow the theme', async (t) => {
+    const app = await open(t, 1280)
+    // The colour the browser itself gives a form control
+    const native = () => app.evaluate(`(() => {
+      const probe = document.body.appendChild(document.createElement('div'))
+      probe.style.color = 'Field'
+      const { color } = getComputedStyle(probe)
+      probe.remove()
+      return [getComputedStyle(document.documentElement).colorScheme, color === 'rgb(255, 255, 255)' ? 'light' : 'dark']
+    })()`)
+    assert.deepEqual(await native(), ['dark', 'dark'])
+    await app.evaluate(`document.querySelector('.desktop-nav button').click()`)
+    await app.waitFor(`document.documentElement.dataset.theme === 'light'`, 'the theme did not change')
+    assert.deepEqual(await native(), ['light', 'light'])
   })
 })

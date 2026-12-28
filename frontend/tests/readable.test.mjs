@@ -1131,6 +1131,76 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.deepEqual(await ring(), [400, 500])
   })
 
+  const RING = `document.querySelector('div[style*="99999"]')`
+  const LINES = `document.querySelector('canvas[style*="fixed"]')`
+  // How often the page runs animation code, and draws the background, in one second
+  const work = ({ evaluate }) => evaluate(`(async () => {
+    const ctx = ${LINES}.getContext('2d')
+    const frame = window.requestAnimationFrame
+    const count = { frames: 0, draws: 0 }
+    ctx.fillRect = function (...args) { count.draws++; return CanvasRenderingContext2D.prototype.fillRect.apply(this, args) }
+    window.requestAnimationFrame = (f) => frame((now) => { count.frames++; f(now) })
+    await new Promise((r) => setTimeout(r, 1000))
+    window.requestAnimationFrame = frame
+    delete ctx.fillRect
+    return count
+  })()`)
+  const mouse = ({ page }, x, y) => page('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+
+  test('the cursor ring is out of sight before the mouse moves and after it leaves', async (t) => {
+    const app = await open(t, 1280)
+    // Where the ring has been since the last call, as [x, y] of its centre
+    await app.page('Page.addScriptToEvaluateOnNewDocument', { source: `
+      const path = []
+      window.ringPath = () => path.splice(0)
+      new MutationObserver(() => {
+        const ring = ${RING}?.getBoundingClientRect()
+        if (ring) path.push([Math.round(ring.x + 18), Math.round(ring.y + 18)])
+      }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] })` })
+    await app.page('Page.reload')
+    await app.waitFor(`!!window.ringPath && !!${RING}`, 'app did not load again')
+    const path = async () => {
+      await new Promise((r) => setTimeout(r, 1200))
+      return app.evaluate('ringPath()')
+    }
+    assert.deepEqual((await path()).filter(([x, y]) => x > -18 && y > -18), [], 'the ring shows before the mouse moves')
+
+    for (const [x, y] of [[900, 600], [300, 700]]) {
+      await mouse(app, x, y)
+      const shown = await path()
+      assert.ok(shown.length > 0, 'the ring did not come')
+      assert.deepEqual(shown.filter((at) => at[0] !== x || at[1] !== y), [], 'the ring flies in from elsewhere')
+      await mouse(app, -20, 300)
+      assert.deepEqual((await path()).at(-1), [-200, -200], 'the ring stays behind')
+    }
+  })
+
+  for (const ratio of [1, 1.5, 2, 3]) {
+    // More than 2 can't be seen in these faint lines, and costs a phone a lot of drawing
+    const sharp = Math.min(ratio, 2)
+    test(`the background is drawn at ${sharp} dots per pixel on a screen with ${ratio}`, async (t) => {
+      const app = await open(t, 390)
+      const size = () => app.evaluate(`[${LINES}.width, ${LINES}.height, ${LINES}.clientWidth, ${LINES}.clientHeight]`)
+      for (const [width, height] of [[390, 844], [844, 390], [390, 844]]) {
+        await app.page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: ratio, mobile: true })
+        await new Promise((r) => setTimeout(r, 400))
+        assert.deepEqual(await size(), [width * sharp, height * sharp, width, height])
+      }
+    })
+  }
+
+  // Moving a window to another screen can change this without a resize event
+  test('the background gets sharp again on a denser screen', async (t) => {
+    const app = await open(t, 1280)
+    for (const ratio of [2, 1, 1.5]) {
+      await app.page('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: ratio, mobile: false })
+      await app.waitFor(`devicePixelRatio === ${ratio}`, 'the screen did not change')
+      await new Promise((r) => setTimeout(r, 300))
+      assert.equal(await app.evaluate(`${LINES}.width / innerWidth`), ratio)
+      assert.ok(await app.evaluate(`${LINES}.getContext('2d').getImageData(5, 5, 1, 1).data[3] === 255`), 'the background is empty')
+    }
+  })
+
   describe('with reduced motion', () => {
     const reduce = ({ page }, value = 'reduce') => page('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value }],
@@ -1158,6 +1228,8 @@ describe('dashboard', { concurrency: 4 }, () => {
       })()`)
       assert.ok((await colours()).light < 0.5)
       await app.evaluate(`[...document.querySelectorAll('nav button, #mobile-menu button')].find((b) => /light/i.test(b.textContent)).click()`)
+      await new Promise((r) => setTimeout(r, 300))
+      assert.ok((await colours()).light > 0.5, 'the background does not follow the theme')
       await app.page('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true })
       await new Promise((r) => setTimeout(r, 300))
       const turned = await colours()
@@ -1167,6 +1239,26 @@ describe('dashboard', { concurrency: 4 }, () => {
       await reduce(app, 'no-preference')
       await new Promise((r) => setTimeout(r, 100))
       assert.equal(await changes(app, lines), true, 'the lines should move again')
+    })
+
+    test('nothing is drawn while nothing moves', async (t) => {
+      const app = await open(t, 1280)
+      await reduce(app)
+      await new Promise((r) => setTimeout(r, 500))
+      assert.deepEqual(await work(app), { frames: 0, draws: 0 }, 'before the mouse moves')
+      const arrived = (x) => app.waitFor(`${RING}.style.transform === 'translate(${x}px, 500px)'`, 'the ring did not arrive')
+      await mouse(app, 400, 500)
+      await arrived(400)
+      await mouse(app, 900, 500)
+      assert.ok((await work(app)).frames > 5, 'the ring does not follow the mouse')
+      await arrived(900)
+      assert.deepEqual(await work(app), { frames: 0, draws: 0 }, 'after the mouse stops')
+
+      await reduce(app, 'no-preference')
+      await new Promise((r) => setTimeout(r, 100))
+      const { frames, draws } = await work(app)
+      assert.ok(draws > 5, 'the lines should move again')
+      assert.ok(frames <= draws + 1, `${frames} frames for ${draws} drawings of the lines: the resting ring still runs`)
     })
 
     for (const [width, height] of [[320, 568], [390, 844]]) {

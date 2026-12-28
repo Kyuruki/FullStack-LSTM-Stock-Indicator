@@ -15,7 +15,7 @@ const MAX_FAILED_POLLS = 3 // in a row, before giving up
  *   progress     — int 0–100
  *   apiError     — string or null
  *   currentTicker — string or null (last ticker passed to loadTicker)
- *   loadTicker   — async (ticker) => bool (true = reached server, false = network error or 400)
+ *   loadTicker   — async (ticker) => bool (false = network or server error, or invalid ticker)
  *   trainTicker  — async (ticker) => void
  */
 export function useLSTMApi() {
@@ -54,10 +54,10 @@ export function useLSTMApi() {
       const res = await fetch(
         `${BASE_URL}/predict?ticker=${encodeURIComponent(ticker)}`,
       )
-      if (res.status === 400) {
-        const err = await res.json()
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
         if (latestRef.current !== request) return false
-        setApiError(err.detail || 'Invalid ticker')
+        setApiError(err.detail || 'Could not load this ticker')
         setStatus('error')
         return false
       }

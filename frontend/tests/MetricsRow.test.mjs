@@ -46,6 +46,16 @@ test('verdict gap equals the difference between the two cards', () => {
   assert.match(html, /0\.02 higher/)
 })
 
+test('errors of a very cheap ticker are shown with the decimals it needs', () => {
+  const cheap = { decimals: 8, trainRmse: 0.0000005, testRmse: 0.0000007, baselineRmse: 0.0000006 }
+  const html = render(cheap)
+  assert.match(html, />0\.00000070</)
+  assert.match(html, />0\.00000060</)
+  assert.match(html, /its error was 0\.00000010 higher/)
+  assert.match(html, /training data: 0\.00000050/)
+  assert.match(render({ ...cheap, testRmse: 0.0000006 }), /same to 8 decimal places/)
+})
+
 test('a legacy model is described as legacy', () => {
   const html = render({
     baselineRmse: null, evaluation: { scaler_fit: 'legacy_full_history', train_end: null },

@@ -12,29 +12,31 @@ const note = {
   margin:     '12px 0 0',
 }
 
-function Metric({ label, value }) {
+function Metric({ label, value, decimals }) {
   return (
     <div style={card}>
       <div className="label-caps" style={{ marginBottom: 6 }}>{label}</div>
       <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--text)' }}>
-        {value.toFixed(2)}
+        {value.toFixed(decimals)}
       </div>
     </div>
   )
 }
 
-function verdict(modelRmse, baselineRmse) {
+function verdict(modelRmse, baselineRmse, decimals) {
   // Compare the values as displayed, so the sentence always matches the cards
-  const difference = Number(modelRmse.toFixed(2)) - Number(baselineRmse.toFixed(2))
-  const gap = Math.abs(difference).toFixed(2)
-  if (gap === '0.00') return 'The model and baseline errors are the same to two decimal places.'
+  const difference = Number(modelRmse.toFixed(decimals)) - Number(baselineRmse.toFixed(decimals))
+  const gap = Math.abs(difference).toFixed(decimals)
+  if (Number(gap) === 0) {
+    return `The model and baseline errors are the same to ${decimals === 2 ? 'two' : decimals} decimal places.`
+  }
   return difference > 0
     ? `The model did worse than the baseline: its error was ${gap} higher.`
     : `The model did better than the baseline: its error was ${gap} lower.`
 }
 
 export default function MetricsRow({
-  trainRmse, testRmse, baselineRmse, evaluation, dates, visible,
+  trainRmse, testRmse, baselineRmse, evaluation, dates, decimals = 2, visible,
 }) {
   if (!visible || trainRmse == null || testRmse == null) return null
 
@@ -54,31 +56,32 @@ export default function MetricsRow({
       <div
         style={{
           display:             'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+          // Prices under a cent have many digits and need wider cards
+          gridTemplateColumns: `repeat(auto-fit, minmax(${decimals > 2 ? 220 : 140}px, 1fr))`,
           gap:                 16,
           maxWidth:            560,
         }}
       >
         {comparable ? (
           <>
-            <Metric label="LSTM model RMSE" value={testRmse} />
-            <Metric label="Tomorrow = today RMSE" value={baselineRmse} />
+            <Metric label="LSTM model RMSE" value={testRmse} decimals={decimals} />
+            <Metric label="Tomorrow = today RMSE" value={baselineRmse} decimals={decimals} />
           </>
         ) : (
           <>
-            <Metric label={legacy ? 'Train RMSE (old)' : 'Train RMSE'} value={trainRmse} />
-            <Metric label={legacy ? 'Test RMSE (old)' : 'Test RMSE'} value={testRmse} />
+            <Metric label={legacy ? 'Train RMSE (old)' : 'Train RMSE'} value={trainRmse} decimals={decimals} />
+            <Metric label={legacy ? 'Test RMSE (old)' : 'Test RMSE'} value={testRmse} decimals={decimals} />
           </>
         )}
       </div>
       {comparable ? (
         <>
-          <p style={{ ...note, fontWeight: 600 }}>{verdict(testRmse, baselineRmse)}</p>
+          <p style={{ ...note, fontWeight: 600 }}>{verdict(testRmse, baselineRmse, decimals)}</p>
           <p style={note}>
             Both are scored on the same {dates.length} held-out dates
             ({dates[0]} to {dates[dates.length - 1]}), in original price units. Lower is better.
             The baseline predicts each close as the previous close.
-            Model RMSE on training data: {trainRmse.toFixed(2)}.
+            Model RMSE on training data: {trainRmse.toFixed(decimals)}.
           </p>
         </>
       ) : (

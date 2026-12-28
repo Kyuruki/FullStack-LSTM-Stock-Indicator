@@ -100,6 +100,21 @@ for (const [name, late] of [
   })
 }
 
+test('a server error while loading is an error, not empty results', async () => {
+  const load = api.loadTicker('B')
+  await reply('/predict?ticker=B', { detail: 'Internal Server Error' }, 500)
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: 'Internal Server Error', currentTicker: 'B' })
+  assert.equal(values[0], null)
+  assert.equal(await load, false)
+})
+
+test('a server error without a readable reply does not blame the connection', async () => {
+  api.loadTicker('B')
+  pending('/predict?ticker=B').resolve({ ok: false, status: 500, json: async () => { throw new SyntaxError('not JSON') } })
+  await settle()
+  assert.deepEqual(screen(), { shown: null, status: 'error', apiError: 'Could not load this ticker', currentTicker: 'B' })
+})
+
 test('an early reply for A is not shown while B is still loading', async () => {
   api.loadTicker('A')
   api.loadTicker('B')

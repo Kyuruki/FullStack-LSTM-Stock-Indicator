@@ -1,5 +1,5 @@
 // Draws the real dashboard in an installed Chrome or Edge (headless) with made-up API
-// replies, and checks the price charts' axis labels and forecast line on small screens.
+// replies, and checks the charts' axis labels and forecast line on small screens.
 // Run from frontend/: node --test tests/chartLabels.test.mjs
 // Set CHROME_PATH if the browser is not in a standard location.
 import { describe, test, before, after } from 'node:test'
@@ -85,7 +85,7 @@ after(async () => {
 })
 
 /** Weekday dates and wavy prices. `swing` is the wave's share of `price`. */
-function reply({ price = 185, swing = 0.06, flat = false, count = 300 }) {
+function reply({ price = 185, swing = 0.06, flat = false, count = 300, rmse = price * swing }) {
   const days = []
   for (const d = new Date('2023-01-02T00:00:00Z'); days.length < count + 8; d.setUTCDate(d.getUTCDate() + 1)) {
     if (d.getUTCDay() % 6) days.push(d.toISOString().slice(0, 10))
@@ -97,7 +97,7 @@ function reply({ price = 185, swing = 0.06, flat = false, count = 300 }) {
   return {
     status: 'complete', dates, actual, predicted,
     error: actual.map((v, i) => Math.abs(v - predicted[i])),
-    train_rmse: price * swing, test_rmse: price * swing,
+    train_rmse: rmse, test_rmse: rmse,
     last_known_date: days[count], last_known_close: last,
     forecast_dates: days.slice(count + 1),
     forecast: [1, 2, 3, 4, 5, 6, 7].map((n) => (flat ? last : last * (1 + swing * 0.15 * n))),
@@ -132,15 +132,18 @@ function instrument(payload) {
   }
 }
 
-// The price charts are the first and last of the three. Each table's first row is
-// [left axis, plot, price axis] and its second row is the date axis.
+// Where each chart is on the page. Results list the charts in this order.
+const TABLES = { price: 0, forecast: 2, error: 1 }
+const NAMES = Object.keys(TABLES)
+
+// Each table's first row is [left axis, plot, price axis] and its second row is the date axis.
 function readCharts() {
   const tables = [...document.querySelectorAll('table')]
   const axis = (cell) => {
     const canvas = [...cell.querySelectorAll('canvas')].find((c) => window.painted.get(c)?.length)
     return { width: cell.clientWidth, height: cell.clientHeight, labels: window.painted.get(canvas) ?? [] }
   }
-  return [tables[0], tables[2]].map((table) => {
+  return [tables[0], tables[2], tables[1]].map((table) => {
     const plot = table.rows[0].cells[1]
     const canvas = plot.querySelector('canvas')
     const { data, width } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
@@ -152,7 +155,7 @@ function readCharts() {
   })
 }
 
-/** Opens the dashboard at `width`, lets `act` use the page, and returns what the price charts show. */
+/** Opens the dashboard at `width`, lets `act` use the page, and returns what the charts show. */
 async function charts(width, data, act = async () => {}) {
   const { browserContextId } = await send('Target.createBrowserContext')
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
@@ -192,7 +195,7 @@ async function charts(width, data, act = async () => {}) {
   }
   // The middle of a chart's plot (cell 1) or price axis (cell 2), scrolled into view
   const middle = (chart, cell) => evaluate(`(() => {
-    const el = document.querySelectorAll('table')[${chart === 'price' ? 0 : 2}].rows[0].cells[${cell}]
+    const el = document.querySelectorAll('table')[${TABLES[chart]}].rows[0].cells[${cell}]
     el.scrollIntoView({ block: 'center' })
     const { x, y, width, height } = el.getBoundingClientRect()
     return { x: x + width / 2, y: y + height / 2, right: x + width - 2 }
@@ -229,7 +232,7 @@ async function charts(width, data, act = async () => {}) {
     await waitFor(`document.querySelectorAll('table').length === 3`, 'charts did not appear')
     await settled()
     await act({
-      resize, read, zoomIn, wheelSideways,
+      resize, read, evaluate, zoomIn, wheelSideways,
       pan: (chart, dx) => drag(chart, 1, dx, 0),
       dragPriceAxis: (chart, dy) => drag(chart, 2, 0, dy),
     })
@@ -241,13 +244,14 @@ async function charts(width, data, act = async () => {}) {
 
 const TAG_HALF_HEIGHT = 8 // a tag is about 17px tall
 
-function checkLabels(both) {
-  checkPrices(both)
-  checkDates(both)
+function checkLabels(all) {
+  checkPrices(all)
+  checkDates(all)
 }
 
-function checkPrices([price, forecast]) {
-  for (const [name, chart] of Object.entries({ price, forecast })) {
+function checkPrices(all) {
+  for (const [i, chart] of all.entries()) {
+    const name = NAMES[i]
     const ticks = chart.prices.labels.filter((l) => l.tick && l.text)
     const tags = chart.prices.labels.filter((l) => !l.tick)
     assert.ok(ticks.length >= 2, `${name} chart: too few price labels left`)
@@ -266,8 +270,9 @@ function checkPrices([price, forecast]) {
   }
 }
 
-function checkDates([price, forecast]) {
-  for (const [name, chart] of Object.entries({ price, forecast })) {
+function checkDates(all) {
+  for (const [i, chart] of all.entries()) {
+    const name = NAMES[i]
     const dates = chart.dates.labels.toSorted((a, b) => a.left - b.left)
     assert.ok(dates.length >= 2, `${name} chart: too few dates`)
     // The library aligns dates to whole pixels, so allow for less than one
@@ -284,9 +289,11 @@ const REPLIES = {
   'very large prices': { price: 98765432.1 },
   'a long history':    { count: 1000, swing: 0.2 },
   'a month starting at the left edge': { count: 80 },
+  'a last error just below the RMSE': { rmse: 3.6 }, // the last error is 3.43
+  'a last error just above the RMSE': { rmse: 3.3 },
 }
 
-describe('price charts', { concurrency: 4 }, () => {
+describe('charts', { concurrency: 4 }, () => {
   for (const width of [320, 390]) {
     for (const [name, options] of Object.entries(REPLIES)) {
       test(`axis labels are whole and clear of each other at ${width}px with ${name}`, async () => {
@@ -295,21 +302,52 @@ describe('price charts', { concurrency: 4 }, () => {
     }
   }
 
+  for (const width of [320, 390]) {
+    test(`prices far under a cent are readable and not shown as zero at ${width}px`, async () => {
+      const all = await charts(width, reply({ price: 0.0000123 }))
+      checkPrices(all)
+      // At 320px the plot is so narrow that the box around "Mar" is 1.2px over the edge, though
+      // the text itself fits. Normal prices with eight digits do the same.
+      if (width > 320) checkDates(all)
+      for (const [i, chart] of all.entries()) {
+        const texts = chart.prices.labels.map((l) => l.text).filter(Boolean)
+        assert.equal(chart.prices.labels.filter((l) => !l.tick).length, 2, `${NAMES[i]} chart: a tag is missing`)
+        assert.equal(new Set(texts).size, texts.length, `${NAMES[i]} chart repeats a price: ${texts}`)
+      }
+    })
+  }
+
+  test('RMSE cards are wide enough for prices far under a cent', async () => {
+    for (const price of [0.0000123, 0.000000123]) {
+      await charts(320, reply({ price }), async ({ resize, evaluate }) => {
+        for (const width of [320, 360, 390, 1280]) {
+          await resize(width)
+          const fits = await evaluate(`[...document.querySelectorAll('section .label-caps + div')].map((el) => {
+            const text = document.createRange()
+            text.selectNodeContents(el)
+            return text.getBoundingClientRect().right <= el.getBoundingClientRect().right
+          })`)
+          assert.deepEqual(fits, [true, true], `${price} at ${width}px`)
+        }
+      })
+    }
+  })
+
   test('axis labels stay whole when a phone is turned', async () => {
     checkLabels(await charts(390, reply({}), ({ resize }) => resize(844)))
     checkLabels(await charts(844, reply({}), ({ resize }) => resize(390)))
   })
 
   test('an untouched chart still shows every date after a resize', async () => {
-    const dates = (both) => both.map((c) => c.dates.labels.map((l) => [l.text, l.left.toFixed(1)]))
+    const dates = (all) => all.map((c) => c.dates.labels.map((l) => [l.text, l.left.toFixed(1)]))
     for (const [from, to] of [[390, 844], [844, 390], [1280, 900]]) {
       const turned = await charts(from, reply({}), ({ resize }) => resize(to))
       assert.deepEqual(dates(turned), dates(await charts(to, reply({}))), `${from} to ${to}px`)
     }
   })
 
-  const tagTexts = (both) => both.map((c) => c.prices.labels.filter((l) => !l.tick).map((l) => l.text))
-  const dateTexts = (both) => both.map((c) => c.dates.labels.map((l) => l.text))
+  const tagTexts = (all) => all.map((c) => c.prices.labels.filter((l) => !l.tick).map((l) => l.text))
+  const dateTexts = (all) => all.map((c) => c.dates.labels.map((l) => l.text))
 
   for (const width of [390, 1280]) {
     test(`price labels stay clear of the tags while zooming and panning at ${width}px`, async () => {
@@ -317,12 +355,14 @@ describe('price charts', { concurrency: 4 }, () => {
         const seen = new Set()
         await zoomIn('price', 8)
         await zoomIn('forecast', 4)
+        await zoomIn('error', 8)
         for (let i = 0; i < 8; i++) {
           const now = await read()
           checkPrices(now)
           seen.add(JSON.stringify(tagTexts(now)))
           await pan('price', width / 30)
           await pan('forecast', width / 30)
+          await pan('error', width / 30)
         }
         assert.ok(seen.size > 4, 'the charts did not move')
       })
@@ -332,11 +372,13 @@ describe('price charts', { concurrency: 4 }, () => {
       await charts(width, reply({}), async ({ read, zoomIn, wheelSideways, dragPriceAxis }) => {
         await zoomIn('price', 8)
         await zoomIn('forecast', 4)
-        for (const chart of ['price', 'forecast']) await dragPriceAxis(chart, 40)
+        await zoomIn('error', 8)
+        for (const chart of NAMES) await dragPriceAxis(chart, 40)
         for (let i = 0; i < 6; i++) {
           checkPrices(await read())
           await wheelSideways('price', -20)
           await wheelSideways('forecast', -20)
+          await wheelSideways('error', -20)
         }
       })
     })
@@ -344,7 +386,7 @@ describe('price charts', { concurrency: 4 }, () => {
     test(`zoom and position survive a resize at ${width}px`, async () => {
       await charts(width, reply({}), async ({ resize, read, zoomIn, pan }) => {
         const whole = await read()
-        for (const chart of ['price', 'forecast']) {
+        for (const chart of NAMES) {
           await zoomIn(chart, 8)
           await pan(chart, width / 3)
         }

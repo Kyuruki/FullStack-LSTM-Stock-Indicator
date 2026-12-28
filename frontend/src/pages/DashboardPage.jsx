@@ -11,6 +11,7 @@ import MetricsRow from '../components/MetricsRow'
 import PriceChart from '../components/PriceChart'
 import ErrorChart from '../components/ErrorChart'
 import ForecastChart from '../components/ForecastChart'
+import { priceDecimals } from '../utils/priceDecimals'
 
 export default function DashboardPage() {
   const {
@@ -27,6 +28,7 @@ export default function DashboardPage() {
 
   const idle    = status === 'idle'
   const loading = status === 'loading'
+  const decimals = data ? priceDecimals([...data.actual, data.last_known_close]) : 2
 
   return (
     <div
@@ -50,9 +52,11 @@ export default function DashboardPage() {
             textAlign:     idle ? 'center' : 'left',
             fontSize:      idle ? 22 : 13,
             letterSpacing: idle ? '0.2em' : '0.12em',
+            overflowWrap:  'anywhere',
           }}
         >
-          Stock Forecast
+          {/* Names the ticker here because it can be missing from the watchlist below */}
+          {idle ? 'Stock Forecast' : `Stock Forecast: ${currentTicker}`}
         </p>
         <TickerBar
           onLoad={handleLoad}
@@ -98,6 +102,7 @@ export default function DashboardPage() {
             baselineRmse={data?.baseline_rmse}
             evaluation={data?.evaluation}
             dates={data?.dates}
+            decimals={decimals}
             visible={status === 'complete'}
           />
 
@@ -141,11 +146,13 @@ export default function DashboardPage() {
                 dates={data.dates}
                 actual={data.actual}
                 predicted={data.predicted}
+                decimals={decimals}
               />
               <ErrorChart
                 dates={data.dates}
                 error={data.error}
                 testRmse={data.test_rmse}
+                decimals={decimals}
               />
               <ForecastChart
                 dates={data.dates}
@@ -154,6 +161,7 @@ export default function DashboardPage() {
                 lastKnownClose={data.last_known_close}
                 forecastDates={data.forecast_dates}
                 forecast={data.forecast}
+                decimals={decimals}
               />
             </>
           )}

@@ -1,6 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { createChart, ColorType, LineStyle, LineSeries, AreaSeries } from 'lightweight-charts'
 import { animateChartData } from '../utils/animateChartData'
+import { clearAxisLabels } from '../utils/clearAxisLabels'
+import { followWidth, showWholeChart } from '../utils/chartView'
+import { priceFormat } from '../utils/priceDecimals'
 import { useThemeValue } from '../hooks/useTheme'
 
 const CHART_THEMES = {
@@ -30,7 +33,7 @@ const CHART_THEMES = {
   },
 }
 
-export default function ErrorChart({ dates, error, testRmse, animationSpeed = 30 }) {
+export default function ErrorChart({ dates, error, testRmse, decimals = 2, animationSpeed = 30 }) {
   const containerRef = useRef(null)
   const chartRef     = useRef(null)
   const theme        = useThemeValue()
@@ -41,11 +44,14 @@ export default function ErrorChart({ dates, error, testRmse, animationSpeed = 30
   useEffect(() => {
     if (!containerRef.current || !dates?.length) return
 
+    const localization = { tickmarksPriceFormatter: clearAxisLabels(() => [errorSeries, rmseSeries]) }
     const chart = createChart(containerRef.current, {
       ...CHART_THEMES[themeRef.current],
       width:  containerRef.current.clientWidth,
       height: 200,
+      localization,
     })
+    chart.applyOptions({ rightPriceScale: { entireTextOnly: true } })
     chartRef.current = chart
 
     const errorSeries = chart.addSeries(AreaSeries, {
@@ -54,12 +60,14 @@ export default function ErrorChart({ dates, error, testRmse, animationSpeed = 30
       bottomColor: 'rgba(255,77,77,0.0)',
       lineWidth:   1,
       title:       'Error',
+      priceFormat: priceFormat(decimals),
     })
     const rmseSeries = chart.addSeries(LineSeries, {
-      color:     '#ff4d4d',
-      lineWidth: 1,
-      lineStyle: LineStyle.Dashed,
-      title:     'RMSE',
+      color:       '#ff4d4d',
+      lineWidth:   1,
+      lineStyle:   LineStyle.Dashed,
+      title:       'RMSE',
+      priceFormat: priceFormat(decimals),
     })
 
     const errorData = dates.map((d, i) => ({ time: d, value: error[i] }))
@@ -67,25 +75,22 @@ export default function ErrorChart({ dates, error, testRmse, animationSpeed = 30
 
     let done = 0
     function onSeriesDone() {
-      if (++done === 2) chart.timeScale().fitContent()
+      if (++done === 2) showWholeChart(chart, localization)
     }
 
     const cancelError = animateChartData(errorSeries, errorData, animationSpeed, onSeriesDone)
     const cancelRmse  = animateChartData(rmseSeries,  rmseData,  animationSpeed, onSeriesDone)
 
-    const ro = new ResizeObserver(() => {
-      if (containerRef.current) chart.applyOptions({ width: containerRef.current.clientWidth })
-    })
-    ro.observe(containerRef.current)
+    const stopFollowing = followWidth(chart, containerRef.current)
 
     return () => {
       cancelError()
       cancelRmse()
-      ro.disconnect()
+      stopFollowing()
       chart.remove()
       chartRef.current = null
     }
-  }, [dates, error, testRmse, animationSpeed])
+  }, [dates, error, testRmse, decimals, animationSpeed])
 
   // Theme effect — recolors existing chart, no rebuild, no re-animation
   useEffect(() => {

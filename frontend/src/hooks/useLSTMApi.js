@@ -5,14 +5,14 @@ import { useNotification } from './useNotification'
 const BASE_URL = 'http://localhost:8000'
 const POLL_INTERVAL = 2000
 const MAX_FAILED_POLLS = 3 // in a row, before giving up
+const MAX_WAITING_POLLS = 2 // per ticker, as browsers allow only about 6 requests at once
 // /predict downloads prices first. Each step of that may take 10 seconds, and a slow but
 // working download adds up to about 70. The other two only look something up.
 const PREDICT_LIMIT = 180000
 const REPLY_LIMIT = 30000
 
-/** The same as AbortSignal.timeout, which older browsers do not have. */
-function timeLimit(ms) {
-  const controller = new AbortController()
+/** The same as AbortSignal.timeout, which older browsers do not have. Aborting `controller` ends it sooner. */
+function timeLimit(ms, controller = new AbortController()) {
   setTimeout(() => controller.abort(), ms)
   return controller.signal
 }
@@ -21,11 +21,36 @@ const failureOf = (signal) => (signal.aborted
   ? 'The backend took too long to answer. Try again, or restart it.'
   : 'Cannot reach backend. Is it running on port 8000?')
 
+// FastAPI's own errors are lists, and anything but text would take the page down
+const textOf = (reason) => (typeof reason === 'string' ? reason : '')
+
 async function fetchStatus(ticker, signal) {
   const res  = await fetch(`${BASE_URL}/status?ticker=${encodeURIComponent(ticker)}`, { signal })
   const json = await res.json()
   if (!['training', 'complete', 'error', 'idle'].includes(json.status)) throw new Error('Unexpected status reply')
-  return json
+  return { ...json, error_message: textOf(json.error_message) }
+}
+
+/**
+ * Asks for the status until there is an answer: { state } or, when giving up, { message }.
+ * `onAsk` gets the controller that can end each request.
+ */
+async function askStatus(ticker, isWanted, onAsk = () => {}) {
+  let message
+  for (let asked = 0; asked < MAX_FAILED_POLLS; asked++) {
+    if (asked > 0) await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL))
+    if (!isWanted()) break
+    const controller = new AbortController()
+    onAsk(controller)
+    const signal = timeLimit(REPLY_LIMIT, controller)
+    try {
+      return { state: await fetchStatus(ticker, signal) }
+    } catch {
+      message = failureOf(signal)
+      if (signal.aborted) break // it has been silent for long enough
+    }
+  }
+  return { message }
 }
 
 /**
@@ -41,6 +66,7 @@ async function fetchStatus(ticker, signal) {
  *                  or that ended while another ticker was shown
  *   currentTicker — string or null (last ticker passed to loadTicker)
  *   loadTicker   — async (ticker) => bool (false = network or server error, or invalid ticker)
+ *                  Also follows a first training that another tab, or this page before a reload, started
  *   trainTicker  — async (ticker) => true if the backend is known to have started the training
  */
 export function useLSTMApi() {
@@ -61,6 +87,8 @@ export function useLSTMApi() {
   const finishedRef    = useRef(new Set())
   // What went wrong with a training while another ticker was shown, to say when its own is loaded
   const missedRef      = useRef(new Map())
+  // Ends the question about a training started elsewhere, once nobody waits for its answer
+  const questionRef    = useRef(null)
   const { requestPermission, notify } = useNotification()
 
   /** Ends the polling for this ticker. Replies still in flight are ignored. */
@@ -69,11 +97,111 @@ export function useLSTMApi() {
     trainingsRef.current.delete(ticker)
   }
 
-  useEffect(() => () => [...trainingsRef.current.keys()].forEach(stopFollowing), [])
+  useEffect(() => () => {
+    latestRef.current = null
+    questionRef.current?.abort()
+    ;[...trainingsRef.current.keys()].forEach(stopFollowing)
+  }, [])
 
-  const loadTicker = useCallback(async (ticker) => {
+  // Beside a newer load, the reason alone could read as if the load had failed
+  function showTrainingFailure(request, message, besideLoad = message) {
+    const { ticker } = request
+    // Training continues in the background if another ticker is selected
+    if (latestRef.current.ticker !== ticker) {
+      missedRef.current.set(ticker, besideLoad)
+      return
+    }
+    // The ticker was loaded again since: leave what that load shows, or is about to show
+    if (latestRef.current !== request) {
+      setApiError(besideLoad)
+      // If that load fails, its own message takes the place of this one
+      if (latestRef.current.loading) missedRef.current.set(ticker, besideLoad)
+      return
+    }
+    setApiError(message)
+    if (loadedRef.current?.ticker === ticker) setData(loadedRef.current.data)
+    setStatus('error')
+  }
+
+  /** Polls a running training to its end. */
+  function followTraining(request) {
+    const { ticker } = request
+    const isFollowed = () => trainingsRef.current.get(ticker) === request
+
+    // Slow polls can settle after newer ones, so count failures by the order
+    // the polls were sent: only those since the newest healthy poll matter.
+    let lastPoll = 0
+    let healthyPoll = 0
+    let failedPolls = []
+    let silentUntil = 0
+    let waitingPolls = 0
+    request.timer = setInterval(async () => {
+      if (waitingPolls >= MAX_WAITING_POLLS) return
+      waitingPolls++
+      const poll = ++lastPoll
+      const statusSignal = timeLimit(REPLY_LIMIT)
+      try {
+        const json = await fetchStatus(ticker, statusSignal)
+        if (!isFollowed()) return
+
+        if (json.status === 'training') {
+          if (poll < healthyPoll) return
+          healthyPoll = poll
+          failedPolls = failedPolls.filter((failed) => failed > poll)
+          request.progress = json.progress ?? 0
+          if (latestRef.current === request) setProgress(request.progress)
+        } else if (json.status === 'complete') {
+          stopFollowing(ticker)
+          finishedRef.current.add(ticker)
+          if (latestRef.current.ticker === ticker) loadTicker(ticker)
+          notify(ticker) // last, because some browsers throw here
+        } else {
+          stopFollowing(ticker)
+          if (json.status === 'idle') showTrainingFailure(request, 'Training was interrupted. The backend may have restarted.')
+          else if (!json.error_message) showTrainingFailure(request, 'Training failed')
+          else showTrainingFailure(request, json.error_message, `Training failed: ${json.error_message}`)
+        }
+      } catch {
+        if (!isFollowed()) return
+        if (poll < healthyPoll) return
+        if (statusSignal.aborted) {
+          // The polls sent during the same silence run out of time too. Count them once.
+          if (poll <= silentUntil) return
+          silentUntil = lastPoll
+        }
+        failedPolls.push(poll)
+        if (failedPolls.length < MAX_FAILED_POLLS) return // the next poll retries
+        stopFollowing(ticker)
+        showTrainingFailure(request, 'Lost connection to backend during training')
+      } finally {
+        waitingPolls--
+      }
+    }, POLL_INTERVAL)
+  }
+
+  /** Follows the first training of a ticker without a model, if one was started elsewhere. */
+  async function findTraining(load) {
+    const { ticker } = load
+    const isShown = () => latestRef.current === load
+    const { state } = await askStatus(ticker, isShown, (controller) => { questionRef.current = controller })
+    if (!isShown()) return
+    if (state?.status === 'complete') {
+      loadTicker(ticker, true) // it ended just now, or its model cannot be read
+    } else if (state?.status === 'training') {
+      const training = { ticker, progress: state.progress ?? 0 }
+      latestRef.current = training
+      trainingsRef.current.set(ticker, training)
+      setApiError(null)
+      setProgress(training.progress)
+      setStatus('training')
+      followTraining(training)
+    }
+  }
+
+  const loadTicker = useCallback(async (ticker, isRepeat = false) => {
     const request = { ticker, loading: true }
     latestRef.current = request
+    questionRef.current?.abort()
     loadedRef.current = null
     setApiError(missedRef.current.get(ticker) ?? null)
     setData(null)
@@ -97,11 +225,15 @@ export function useLSTMApi() {
       if (!res.ok) {
         const err = await res.json().catch(() => null)
         if (latestRef.current !== request) return false
-        showFailure(err?.detail || 'Could not load this ticker')
+        showFailure(textOf(err?.detail) || 'Could not load this ticker')
         return false
       }
       const json = await res.json()
       if (latestRef.current !== request) return true
+      if (!['untrained', 'complete'].includes(json?.status)) {
+        showFailure('Could not load this ticker')
+        return false
+      }
       finishedRef.current.delete(ticker)
       missedRef.current.delete(ticker)
       request.loading = false
@@ -113,6 +245,7 @@ export function useLSTMApi() {
         setStatus('training')
       } else if (json.status === 'untrained') {
         setStatus('untrained')
+        if (!isRepeat) findTraining(request)
       } else {
         loadedRef.current = { ticker, data: json }
         setData(json)
@@ -131,33 +264,15 @@ export function useLSTMApi() {
       const request = { ticker, progress: 0 }
       stopFollowing(ticker) // an earlier request to train the same ticker
       latestRef.current = request
+      questionRef.current?.abort()
       trainingsRef.current.set(ticker, request)
       missedRef.current.delete(ticker)
-      // Training continues in the background if another ticker is selected
-      const isSelected = () => latestRef.current.ticker === ticker
       // False once it has ended, was asked for again, or the page was left
       const isFollowed = () => trainingsRef.current.get(ticker) === request
-      // Beside a newer load, the reason alone could read as if the load had failed
-      const showFailure = (message, besideLoad = message) => {
-        if (!isSelected()) {
-          missedRef.current.set(ticker, besideLoad)
-          return
-        }
-        // The ticker was loaded again since: leave what that load shows, or is about to show
-        if (latestRef.current !== request) {
-          setApiError(besideLoad)
-          // If that load fails, its own message takes the place of this one
-          if (latestRef.current.loading) missedRef.current.set(ticker, besideLoad)
-          return
-        }
-        setApiError(message)
-        if (loadedRef.current?.ticker === ticker) setData(loadedRef.current.data)
-        setStatus('error')
-      }
       const notStarted = (message) => {
         if (!isFollowed()) return
         stopFollowing(ticker)
-        showFailure(message, `The training request failed. ${message}`)
+        showTrainingFailure(request, message, `The training request failed. ${message}`)
       }
 
       requestPermission()
@@ -176,24 +291,12 @@ export function useLSTMApi() {
         if (!res.ok) {
           // Nothing was started, so /status would describe an older training
           const err = await res.json().catch(() => null)
-          notStarted(err?.detail || 'Could not start training')
+          notStarted(textOf(err?.detail) || 'Could not start training')
           return false
         }
       } catch {
         // Only the answer may be lost and the training running, so ask for its status
-        let state = null
-        let message = failureOf(signal)
-        for (let asked = 0; !state && asked < MAX_FAILED_POLLS; asked++) {
-          if (asked > 0) await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL))
-          if (!isFollowed()) return false
-          const statusSignal = timeLimit(REPLY_LIMIT)
-          try {
-            state = await fetchStatus(ticker, statusSignal)
-          } catch {
-            message = failureOf(statusSignal)
-            if (statusSignal.aborted) break // it has been silent for long enough
-          }
-        }
+        const { state, message = failureOf(signal) } = await askStatus(ticker, isFollowed)
         if (!isFollowed()) return false
         if (!state) {
           notStarted(message)
@@ -207,7 +310,7 @@ export function useLSTMApi() {
           // This can be how an older training ended, so do not call it the new one
           stopFollowing(ticker)
           if (state.status === 'error') {
-            showFailure(`The training request got no answer. The latest training of ${ticker} failed: ${state.error_message || 'no reason given'}`)
+            showTrainingFailure(request, `The training request got no answer. The latest training of ${ticker} failed: ${state.error_message || 'no reason given'}`)
             return false
           }
           const doubt = 'The training request got no answer, so these may still be the earlier results.'
@@ -215,7 +318,7 @@ export function useLSTMApi() {
             missedRef.current.set(ticker, doubt)
             loadTicker(ticker) // shows that message too
           } else {
-            showFailure(doubt)
+            showTrainingFailure(request, doubt)
           }
           return false
         }
@@ -227,53 +330,10 @@ export function useLSTMApi() {
 
       // The backend marks the ticker as training before it answers /train, so
       // every status from here on belongs to this training.
-      // Slow polls can settle after newer ones, so count failures by the order
-      // the polls were sent: only those since the newest healthy poll matter.
-      let lastPoll = 0
-      let healthyPoll = 0
-      let failedPolls = []
-      let silentUntil = 0
-      request.timer = setInterval(async () => {
-        const poll = ++lastPoll
-        const statusSignal = timeLimit(REPLY_LIMIT)
-        try {
-          const json = await fetchStatus(ticker, statusSignal)
-          if (!isFollowed()) return
-
-          if (json.status === 'training') {
-            if (poll < healthyPoll) return
-            healthyPoll = poll
-            failedPolls = failedPolls.filter((failed) => failed > poll)
-            request.progress = json.progress ?? 0
-            if (latestRef.current === request) setProgress(request.progress)
-          } else if (json.status === 'complete') {
-            stopFollowing(ticker)
-            finishedRef.current.add(ticker)
-            if (isSelected()) loadTicker(ticker)
-            notify(ticker) // last, because some browsers throw here
-          } else {
-            stopFollowing(ticker)
-            if (json.status === 'idle') showFailure('Training was interrupted. The backend may have restarted.')
-            else if (!json.error_message) showFailure('Training failed')
-            else showFailure(json.error_message, `Training failed: ${json.error_message}`)
-          }
-        } catch {
-          if (!isFollowed()) return
-          if (poll < healthyPoll) return
-          if (statusSignal.aborted) {
-            // The polls sent during the same silence run out of time too. Count them once.
-            if (poll <= silentUntil) return
-            silentUntil = lastPoll
-          }
-          failedPolls.push(poll)
-          if (failedPolls.length < MAX_FAILED_POLLS) return // the next poll retries
-          stopFollowing(ticker)
-          showFailure('Lost connection to backend during training')
-        }
-      }, POLL_INTERVAL)
+      followTraining(request)
       return true
     },
-    [loadTicker, requestPermission, notify],
+    [loadTicker, requestPermission],
   )
 
   return {

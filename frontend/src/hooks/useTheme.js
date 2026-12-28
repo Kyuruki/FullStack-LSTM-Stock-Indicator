@@ -18,32 +18,46 @@ export function useThemeValue() {
   return theme
 }
 
+// The stored theme, or `fallback` if storage is blocked
+function readTheme(fallback) {
+  try {
+    return localStorage.getItem('theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    return fallback
+  }
+}
+
 /**
  * Manages light/dark theme.
  * - Reads initial value from localStorage (default: 'dark')
  * - Writes data-theme attribute on <html> on every change
- * - Persists selection to localStorage
+ * - Persists selection to localStorage, and follows other tabs of the site
  */
 export function useTheme() {
-  const [theme, setTheme] = useState(() => {
-    try {
-      return localStorage.getItem('theme') || 'dark'
-    } catch {
-      return 'dark' // storage is blocked
-    }
-  })
+  const [theme, setTheme] = useState(() => readTheme('dark'))
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'light' ? 'light' : ''
+  }, [theme])
+
+  // Browsers send this event only for changes made by other tabs. No key means all was cleared.
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key === 'theme' || e.key === null) setTheme(readTheme)
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  // Only a press saves the theme. Saving what another tab chose could set the tabs answering each other.
+  function toggleTheme() {
+    const next = theme === 'dark' ? 'light' : 'dark'
     try {
-      localStorage.setItem('theme', theme)
+      localStorage.setItem('theme', next)
     } catch {
       // Storage is full or blocked. The theme still changes, for this visit only.
     }
-  }, [theme])
-
-  function toggleTheme() {
-    setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+    setTheme(next)
   }
 
   return { theme, toggleTheme }

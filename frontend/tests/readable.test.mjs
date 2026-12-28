@@ -102,6 +102,7 @@ function instrument(theme, prediction, watchlist) {
   if (watchlist) localStorage.setItem('watchlist', JSON.stringify(watchlist))
   window.backend = { predict: prediction, offline: false, status: 'training', hold: false, holdTrain: false, refuseTrain: false }
   window.requests = []
+  const trained = new Set() // only these have a training to tell about
   window.fetch = async (address) => {
     const { pathname: path, searchParams } = new URL(address)
     if (path !== '/status') window.requests.push(`${path} ${searchParams.get('ticker')}`)
@@ -111,8 +112,9 @@ function instrument(theme, prediction, watchlist) {
     if (window.backend.refuseTrain && path === '/train') {
       return new Response(JSON.stringify({ detail: 'Invalid ticker format' }), { status: 400 })
     }
+    if (path === '/train') trained.add(searchParams.get('ticker'))
     return new Response(JSON.stringify(path === '/predict' ? window.backend.predict
-      : path === '/status' ? { status: window.backend.status, progress: 40 } : { status: 'started' }))
+      : path === '/status' ? !trained.has(searchParams.get('ticker')) && !window.backend.trainedElsewhere ? { status: 'idle', progress: 0 } : { status: window.backend.status, progress: 40 } : { status: 'started' }))
   }
 }
 
@@ -775,6 +777,138 @@ describe('dashboard', { concurrency: 4 }, () => {
     await themeIs('')
   })
 
+  const themeButton = `document.querySelector('.desktop-nav button')`
+  const themeIs = (app, theme) => app.waitFor(
+    `(document.documentElement.dataset.theme || 'dark') === '${theme}' && ${themeButton}.textContent === '${theme === 'dark' ? '☀ Light' : '☾ Dark'}'`,
+    `the page is not shown in the ${theme} theme`)
+
+  test('changing the theme in one tab changes it in the other, both ways', async (t) => {
+    const one = await open(t, 1280)
+    const two = await open(t, 1280, 'dark', null, one)
+    await one.evaluate(`${themeButton}.click()`)
+    await themeIs(one, 'light')
+    await themeIs(two, 'light')
+    await two.evaluate(`${themeButton}.click()`)
+    await themeIs(two, 'dark')
+    await themeIs(one, 'dark')
+    // Quick changes must not set the tabs answering each other
+    await one.evaluate(`for (let i = 0; i < 5; i++) ${themeButton}.click()`)
+    await themeIs(two, 'light')
+    await new Promise((r) => setTimeout(r, 500))
+    await themeIs(one, 'light')
+    await themeIs(two, 'light')
+    await two.evaluate(`localStorage.clear()`)
+    await themeIs(one, 'dark')
+  })
+
+  test('the theme changes, for this visit only, when the browser blocks storage', async (t) => {
+    const app = await open(t, 1280)
+    await app.page('Page.addScriptToEvaluateOnNewDocument', {
+      source: `Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError') } })`,
+    })
+    await app.page('Page.reload')
+    await app.waitFor(`!!${themeButton}`, 'the page did not open')
+    for (const theme of ['light', 'dark']) {
+      await app.evaluate(`${themeButton}.click()`)
+      await themeIs(app, theme)
+    }
+  })
+
+  test('a stored theme that makes no sense is dark, and one press makes it light', async (t) => {
+    const app = await open(t, 1280, 'blue')
+    await themeIs(app, 'dark')
+    await app.evaluate(`${themeButton}.click()`)
+    await themeIs(app, 'light')
+  })
+
+  test('a first training is followed after a reload and in a second tab', async (t) => {
+    const app = await open(t, 390)
+    await app.backend({ predict: { status: 'untrained' }, status: 'idle' })
+    await app.press('AAPL')
+    await app.shows('No model found')
+    await app.backend({ status: 'training' })
+    await app.press('Train Model')
+    await app.shows('400 / 1000')
+    const tab = await open(t, 390, 'dark', null, app)
+    await app.evaluate(`void (window.old = true)`)
+    await app.page('Page.reload')
+    await app.waitFor(`!window.old && !!document.querySelector('main input')`, 'the page did not reload')
+    for (const page of [app, tab]) {
+      await page.backend({ predict: { status: 'untrained' }, trainedElsewhere: true })
+      await page.press('AAPL')
+      await page.shows('400 / 1000')
+      await page.backend({ status: 'complete', predict: PREDICTION })
+      await page.shows('7-Day Forecast')
+      assert.deepEqual(await page.evaluate(`window.requests`), ['/predict AAPL', '/predict AAPL'])
+    }
+  })
+
+  // Presses or taps twice where the button is now. The browser counts the clicks of a double one.
+  const twice = async (app, name, how, gap, counts = [1, 2]) => {
+    const [x, y] = await app.evaluate(`(() => {
+      const r = ${mainButton(name)}.getBoundingClientRect()
+      return [r.x + r.width / 2, r.y + r.height / 2]
+    })()`)
+    await app.page('Emulation.setFocusEmulationEnabled', { enabled: true })
+    if (how === 'tap') await app.page('Emulation.setTouchEmulationEnabled', { enabled: true })
+    for (const [i, clickCount] of counts.entries()) {
+      if (how === 'tap') {
+        await app.page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+        await app.page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      } else {
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await app.page('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount })
+        }
+      }
+      if (i === 0) await new Promise((r) => setTimeout(r, gap))
+    }
+    await new Promise((r) => setTimeout(r, 200))
+  }
+
+  for (const how of ['click', 'tap']) {
+    for (const where of ['start', 'results']) {
+      test(`a double ${how} on the × of a ticker removes only that one, ${where}`, async (t) => {
+        const app = await open(t, 390, 'dark', { pinned: [], recents: ['AAPL', 'NVDA', 'MSFT'] })
+        await SCREENS[where](app)
+        await app.evaluate(`void (window.requests = [])`)
+        await twice(app, 'Remove AAPL', how, 150)
+        await chipsAre(app, 'NVDA MSFT')
+        assert.deepEqual(await app.evaluate(`window.requests`), [])
+        assert.equal(await app.evaluate(`document.activeElement.closest('span')?.textContent`), undefined, 'focus on another chip')
+      })
+    }
+  }
+
+  test('two separate clicks on an × remove two tickers', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: [], recents: ['AAPL', 'NVDA', 'MSFT'] })
+    await SCREENS.results(app)
+    await twice(app, 'Remove AAPL', 'click', 700, [1, 1])
+    await chipsAre(app, 'MSFT')
+  })
+
+  test('a double click that arrives late still removes only one ticker', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: [], recents: ['AAPL', 'NVDA', 'MSFT'] })
+    await SCREENS.results(app)
+    await twice(app, 'Remove AAPL', 'click', 700)
+    await chipsAre(app, 'NVDA MSFT')
+  })
+
+  test('a quick press on another ticker right after a removal counts', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: [], recents: ['AAPL', 'NVDA', 'MSFT'] })
+    await SCREENS.results(app)
+    const at = (name) => app.evaluate(`(() => {
+      const r = ${mainButton(name)}.getBoundingClientRect()
+      return [r.x + r.width / 2, r.y + r.height / 2]
+    })()`)
+    const spots = [await at('Remove MSFT'), await at('Remove AAPL')]
+    for (const [x, y] of spots) {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await app.page('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+      }
+    }
+    await chipsAre(app, 'NVDA')
+  })
+
   test('unpinning a ticker that another tab removed does not bring it back', async (t) => {
     const app = await open(t, 390)
     await app.evaluate(`localStorage.setItem('watchlist', '{"pinned":[],"recents":["NVDA"]}')`)
@@ -839,6 +973,18 @@ describe('dashboard', { concurrency: 4 }, () => {
     await chipsAre(app, 'NVDA')
     assert.deepEqual(await app.evaluate(`window.requests`), [])
   })
+
+  for (const [name, predict] of [['without results', {}], ['of another kind', { status: 'training' }]]) {
+    test(`a reply ${name} is an error, and the page stays up`, async (t) => {
+      const app = await open(t, 390)
+      await app.backend({ predict })
+      await app.press('AAPL')
+      await app.shows('Could not load this ticker')
+      await app.backend({ predict: PREDICTION })
+      await app.press('AAPL')
+      await app.shows('7-Day Forecast')
+    })
+  }
 
   test('scroll bars and form controls follow the theme', async (t) => {
     const app = await open(t, 1280)

@@ -29,6 +29,7 @@ function spawnPolygon(W, H) {
 export default function BackgroundCanvas({ theme = 'dark' }) {
   const canvasRef  = useRef(null)
   const themeRef   = useRef(theme)
+  const redrawRef  = useRef(null)
 
   // Keep themeRef in sync so the draw loop always has the latest theme
   themeRef.current = theme
@@ -37,10 +38,20 @@ export default function BackgroundCanvas({ theme = 'dark' }) {
     const canvas = canvasRef.current
     const ctx    = canvas.getContext('2d')
     if (!ctx) return
-    let W = window.innerWidth
-    let H = window.innerHeight
-    canvas.width  = W
-    canvas.height = H
+    let W, H, ratio
+
+    // Sharp on dense screens too. More than 2 can't be seen in these faint lines, and costs
+    // a phone a lot of drawing.
+    function fit() {
+      W     = window.innerWidth
+      H     = window.innerHeight
+      ratio = window.devicePixelRatio
+      canvas.width  = Math.round(W * Math.min(ratio, 2))
+      canvas.height = Math.round(H * Math.min(ratio, 2))
+      canvas.style.width  = `${W}px`
+      canvas.style.height = `${H}px`
+    }
+    fit()
 
     const polygons = Array.from({ length: COUNT }, () => spawnPolygon(W, H))
 
@@ -49,9 +60,14 @@ export default function BackgroundCanvas({ theme = 'dark' }) {
     let prev = performance.now()
 
     function draw(now) {
-      rafId      = requestAnimationFrame(draw)
+      // With reduced motion the lines stand still, so one drawing lasts until something changes
+      if (!reducedMotion.matches) rafId = requestAnimationFrame(draw)
       const dt   = reducedMotion.matches ? 0 : Math.min((now - prev) / 1000, 0.05)
       prev       = now
+
+      // Moving to another screen can change only this, without a resize event
+      if (window.devicePixelRatio !== ratio) fit()
+      ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0)
 
       const t = themeRef.current
       ctx.fillStyle = THEME[t]?.bg ?? THEME.dark.bg
@@ -90,26 +106,34 @@ export default function BackgroundCanvas({ theme = 'dark' }) {
 
     draw(performance.now())
 
+    function redraw() {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(draw)
+    }
+    redrawRef.current = redraw
+    reducedMotion.addEventListener('change', redraw)
+    canvas.addEventListener('contextrestored', redraw) // comes back empty
+
     // On mobile, shrinking back to portrait reports a wider window until the charts narrow;
     // visualViewport fires again once the layout settles.
     function onResize() {
-      const nextW = window.innerWidth
-      const nextH = window.innerHeight
-      if (nextW === W && nextH === H) return
-      W = nextW
-      H = nextH
-      canvas.width  = W
-      canvas.height = H
+      if (window.innerWidth === W && window.innerHeight === H && window.devicePixelRatio === ratio) return
+      fit()
+      redraw()
     }
     window.addEventListener('resize', onResize)
     window.visualViewport?.addEventListener('resize', onResize)
 
     return () => {
       cancelAnimationFrame(rafId)
+      reducedMotion.removeEventListener('change', redraw)
+      canvas.removeEventListener('contextrestored', redraw)
       window.removeEventListener('resize', onResize)
       window.visualViewport?.removeEventListener('resize', onResize)
     }
   }, [])
+
+  useEffect(() => { redrawRef.current?.() }, [theme])
 
   return (
     <canvas

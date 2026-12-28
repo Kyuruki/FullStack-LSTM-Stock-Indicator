@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { useThemeValue } from '../hooks/useTheme'
 
+const AWAY = -200 // out of sight
+
 export default function CustomCursor() {
   const ringRef = useRef(null)
   const theme = useThemeValue()
@@ -9,29 +11,51 @@ export default function CustomCursor() {
     const ring = ringRef.current
     if (!ring) return
 
-    let mouseX = -200, mouseY = -200
-    let curX = -200, curY = -200
-    let raf
+    let mouseX = AWAY, mouseY = AWAY
+    let curX = AWAY, curY = AWAY
+    let away = true
+    let raf = null // null while the ring rests
 
     // A tap also sends mousemove, which would leave the ring behind on a touch screen
     const onMove = (e) => {
       if (e.pointerType === 'touch') return
       mouseX = e.clientX
       mouseY = e.clientY
+      // Coming back, the ring appears at the mouse instead of flying in from out of sight
+      if (away) {
+        curX = mouseX
+        curY = mouseY
+        away = false
+      }
+      raf ??= requestAnimationFrame(loop)
+    }
+
+    const onLeave = (e) => {
+      if (e.pointerType === 'touch') return
+      mouseX = mouseY = curX = curY = AWAY
+      away = true
+      raf ??= requestAnimationFrame(loop)
     }
 
     const loop = () => {
       curX += (mouseX - curX) * 0.18
       curY += (mouseY - curY) * 0.18
+      const arrived = Math.abs(mouseX - curX) < 0.01 && Math.abs(mouseY - curY) < 0.01
+      if (arrived) {
+        curX = mouseX
+        curY = mouseY
+      }
       ring.style.transform = `translate(${curX}px, ${curY}px)`
-      raf = requestAnimationFrame(loop)
+      raf = arrived ? null : requestAnimationFrame(loop)
     }
 
+    const page = document.documentElement
     window.addEventListener('pointermove', onMove)
-    raf = requestAnimationFrame(loop)
+    page.addEventListener('pointerleave', onLeave)
 
     return () => {
       window.removeEventListener('pointermove', onMove)
+      page.removeEventListener('pointerleave', onLeave)
       cancelAnimationFrame(raf)
     }
   }, [])
@@ -58,6 +82,7 @@ export default function CustomCursor() {
         backdropFilter: 'blur(5px)',
         WebkitBackdropFilter: 'blur(5px)',
         willChange: 'transform',
+        transform: `translate(${AWAY}px, ${AWAY}px)`, // until the mouse moves
       }}
     />
   )

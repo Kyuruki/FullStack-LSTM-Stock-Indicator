@@ -1,5 +1,9 @@
 """Integration tests for the FastAPI endpoints using mocked pipeline functions."""
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
@@ -232,3 +236,79 @@ def test_training_that_cannot_start_can_be_tried_again(caplog):
     assert status["error_message"] == SERVER_ERROR
     assert retried == {"status": "started"}
     assert "can't start new thread" in caplog.text
+
+
+def test_two_train_requests_at_once_start_one_training(client):
+    """Both used to see "not training" when they came at the same instant."""
+    import main
+
+    # Holds a request that has read the state until the other one has read it too.
+    # If the other has to wait its turn, the first goes on after a moment.
+    both_read = threading.Barrier(2)
+    real_get_state = main._get_state
+
+    def slow_get_state(ticker):
+        state = real_get_state(ticker)
+        try:
+            both_read.wait(timeout=1)
+        except threading.BrokenBarrierError:
+            pass
+        return state
+
+    release = threading.Event()
+    trainings = []
+
+    def fake_training(ticker, progress_callback):
+        trainings.append(ticker)
+        release.wait(timeout=30)
+        return {"train_rmse": 1.0, "test_rmse": 1.0}
+
+    with patch.dict(main.training_state, clear=True), \
+         patch("main.run_training", fake_training):
+        with patch("main._get_state", slow_get_state), ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(
+                lambda ticker: client.post("/train", params={"ticker": ticker}).json()["status"],
+                ["AAPL", "aapl"]))
+        release.set()
+        deadline = time.monotonic() + 30
+        while main.training_state["AAPL"]["status"] == "training" and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert sorted(replies) == ["already_training", "started"]
+    assert trainings == ["AAPL"]
+
+
+def test_request_during_a_failed_start_is_not_told_a_training_runs():
+    """No training runs then, so it has to try to start one itself."""
+    import main
+    real_thread = threading.Thread
+    starting, answered = threading.Event(), threading.Event()
+
+    class NoThread:
+        def __init__(self, target, daemon):
+            pass
+
+        def start(self):
+            if not starting.is_set():
+                starting.set()
+                answered.wait(timeout=1)  # the other request answers now, unless it waits its turn
+            raise RuntimeError("can't start new thread")
+
+    replies = []
+
+    def request():
+        try:
+            replies.append(main.train("AAPL")["status"])
+        except RuntimeError:
+            replies.append("could not start")
+
+    with patch.dict(main.training_state, clear=True), \
+         patch("main.threading.Thread", NoThread):
+        first = real_thread(target=request)
+        first.start()
+        assert starting.wait(timeout=10)
+        request()
+        answered.set()
+        first.join(timeout=10)
+
+    assert replies == ["could not start", "could not start"]

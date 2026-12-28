@@ -1199,6 +1199,30 @@ describe('dashboard', { concurrency: 4 }, () => {
     }
   })
 
+  // Back shows the page as it was left, with the ring where the mouse was then
+  test('the cursor ring is out of sight when Back returns to the page', async (t) => {
+    const app = await open(t, 1280)
+    // Vite's own connection, which the built page does not have, reloads the page after Back
+    await app.page('Page.addScriptToEvaluateOnNewDocument', { source: 'window.WebSocket = EventTarget; window.fresh = true' })
+    await app.page('Page.reload')
+    await app.waitFor(`!!window.fresh && !!${RING}`, 'app did not load again')
+    await app.evaluate(`addEventListener('pageshow', (e) => {
+      window.kept = e.persisted
+      window.shownAt = ${RING}.style.transform // before anything is drawn again
+    })`)
+    const at = (place) => app.waitFor(`${RING}.style.transform === 'translate(${place})'`, `the ring is not at ${place}`)
+    await mouse(app, 400, 500)
+    await at('400px, 500px')
+    await app.page('Page.navigate', { url: `${url}src/styles/global.css` })
+    await app.waitFor(`location.pathname.endsWith('.css')`, 'the page was not left')
+    await app.evaluate(`void setTimeout(() => history.back())`)
+    await app.waitFor('window.kept', 'Back did not return, or the browser loaded the page anew')
+    assert.equal(await app.evaluate('window.shownAt'), 'translate(-200px, -200px)')
+    await at('-200px, -200px')
+    await mouse(app, 900, 600)
+    await at('900px, 600px')
+  })
+
   for (const ratio of [1, 1.5, 2, 3]) {
     // More than 2 can't be seen in these faint lines, and costs a phone a lot of drawing
     const sharp = Math.min(ratio, 2)

@@ -41,6 +41,8 @@ app.add_middleware(
 
 # In-memory training state per ticker
 training_state: dict[str, dict[str, Any]] = {}
+# Requests run side by side, so only one at a time may check the state and start a training
+_start_lock = threading.Lock()
 
 _DEFAULT_STATE = {
     "status": "idle",
@@ -116,12 +118,6 @@ def predict(ticker: str):
 def train(ticker: str):
     """Start background training. No-op if already training for this ticker."""
     ticker = _normalize_ticker(ticker)
-    state = _get_state(ticker)
-    if state["status"] == "training":
-        return {"status": "already_training"}
-
-    _set_state(ticker, status="training", progress=0,
-               train_rmse=None, test_rmse=None, error_message=None)
 
     def _run():
         try:
@@ -142,12 +138,19 @@ def train(ticker: str):
             logger.exception("Training %s failed", ticker)
             _set_state(ticker, status="error", error_message=_SERVER_ERROR)
 
-    try:
-        threading.Thread(target=_run, daemon=True).start()
-    except Exception:
-        # Without this the ticker would stay "training" until a restart
-        _set_state(ticker, status="error", error_message=_SERVER_ERROR)
-        raise
+    with _start_lock:
+        state = _get_state(ticker)
+        if state["status"] == "training":
+            return {"status": "already_training"}
+
+        _set_state(ticker, status="training", progress=0,
+                   train_rmse=None, test_rmse=None, error_message=None)
+        try:
+            threading.Thread(target=_run, daemon=True).start()
+        except Exception:
+            # Without this the ticker would stay "training" until a restart
+            _set_state(ticker, status="error", error_message=_SERVER_ERROR)
+            raise
     return {"status": "started"}
 
 

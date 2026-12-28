@@ -1,5 +1,6 @@
 """FastAPI backend for the StockSignal LSTM dashboard."""
 
+import logging
 import os
 import re
 import threading
@@ -9,9 +10,27 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from pipeline import is_trained, run_predict, run_training
+from pipeline import PriceDataError, is_trained, run_predict, run_training
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="StockSignal LSTM API")
+
+# Shown on the page instead of the exception, which can hold paths and library messages
+_SERVER_ERROR = ("Something unexpected went wrong on the server. Try again, or look "
+                 "for the reason in the backend's log.")
+
+
+# Must stay above the CORS middleware, which then wraps it. FastAPI's own reply to a
+# crash gets no CORS header, so the page could not read it and blamed the connection.
+@app.middleware("http")
+async def answer_crashes(request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        logger.exception("%s %s failed", request.method, request.url.path)
+        return JSONResponse(status_code=500, content={"detail": _SERVER_ERROR})
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -117,8 +136,11 @@ def train(ticker: str):
                 train_rmse=metrics["train_rmse"],
                 test_rmse=metrics["test_rmse"],
             )
-        except Exception as exc:
+        except PriceDataError as exc:
             _set_state(ticker, status="error", error_message=str(exc))
+        except Exception:
+            logger.exception("Training %s failed", ticker)
+            _set_state(ticker, status="error", error_message=_SERVER_ERROR)
 
     thread = threading.Thread(target=_run, daemon=True)
     thread.start()

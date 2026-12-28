@@ -152,3 +152,55 @@ def test_failed_download_does_not_only_blame_the_ticker(client, tmp_path):
     assert predict.json()["detail"] == expected
     assert status["status"] == "error"
     assert status["error_message"] == expected
+
+
+# ── Unexpected errors ────────────────────────────────────────────────────────
+
+PAGE = "http://localhost:5173"
+INTERNAL = r"[Errno 13] Permission denied: 'C:\\srv\\weights\\AAPL_model.pkl'"
+SERVER_ERROR = ("Something unexpected went wrong on the server. Try again, or look "
+                "for the reason in the backend's log.")
+
+
+@pytest.mark.parametrize("method,path,broken", [
+    ("GET", "/predict", "main.is_trained"),
+    ("POST", "/train", "main._set_state"),
+    ("GET", "/status", "main._get_state"),
+])
+def test_crash_reply_can_be_read_by_the_page_only(method, path, broken, caplog):
+    """Without the CORS header the browser hides the reply, and the page says the
+    backend cannot be reached. The reason goes to the log, not to the visitor."""
+    import main
+    client = TestClient(main.app, raise_server_exceptions=False)
+    replies = []
+    for origin in (PAGE, "http://elsewhere.example"):
+        with patch.dict(main.training_state, clear=True), \
+             patch(broken, side_effect=PermissionError(INTERNAL)):
+            replies.append(client.request(
+                method, path, params={"ticker": "AAPL"}, headers={"Origin": origin}))
+
+    for reply in replies:
+        assert reply.status_code == 500
+        assert reply.json() == {"detail": SERVER_ERROR}
+    assert replies[0].headers["access-control-allow-origin"] == PAGE
+    assert "access-control-allow-origin" not in replies[1].headers
+    assert INTERNAL in caplog.text and "Traceback" in caplog.text
+
+
+def test_crash_in_training_does_not_show_internal_details(client, caplog):
+    """Its message is shown on the page word for word, so only ours may be used."""
+    import main
+
+    class InstantThread:
+        def __init__(self, target, daemon):
+            self.start = target
+
+    with patch.dict(main.training_state, clear=True), \
+         patch("main.run_training", side_effect=PermissionError(INTERNAL)), \
+         patch("main.threading.Thread", InstantThread):
+        client.post("/train?ticker=AAPL")
+        status = client.get("/status?ticker=AAPL").json()
+
+    assert status["status"] == "error"
+    assert status["error_message"] == SERVER_ERROR
+    assert INTERNAL in caplog.text and "Traceback" in caplog.text

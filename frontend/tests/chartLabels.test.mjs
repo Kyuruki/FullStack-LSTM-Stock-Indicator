@@ -105,11 +105,21 @@ function reply({ price = 185, swing = 0.06, flat = false, count = 300, rmse = pr
 }
 
 // Runs in the page before the app: canned replies, instant drawing, and a record of the
-// text on each canvas since it was last cleared. Boxes are in CSS pixels.
-function instrument(payload) {
+// text on each canvas since it was last cleared. Boxes are in CSS pixels. Drawing pauses after
+// `points` points, counted over all charts, until the page calls finishDrawing().
+function instrument(payload, points) {
   window.fetch = async () => new Response(JSON.stringify(payload))
   const realTimeout = window.setTimeout
-  window.setTimeout = (fn, ms, ...args) => realTimeout(fn, ms === 30 ? 0 : ms, ...args)
+  const waiting = []
+  window.setTimeout = (fn, ms, ...args) => {
+    if (ms === 30) window.lastPoint = performance.now()
+    if (ms === 30 && points !== null && --points < 0) return waiting.push(fn)
+    return realTimeout(fn, ms === 30 ? 0 : ms, ...args)
+  }
+  window.finishDrawing = () => {
+    points = null
+    waiting.splice(0).forEach((fn) => fn())
+  }
   window.painted = new Map()
   const { fillRect, fillText } = CanvasRenderingContext2D.prototype
   CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
@@ -156,7 +166,7 @@ function readCharts() {
 }
 
 /** Opens the dashboard at `width`, lets `act` use the page, and returns what the charts show. */
-async function charts(width, data, act = async () => {}) {
+async function charts(width, data, act = async () => {}, points = null) {
   const { browserContextId } = await send('Target.createBrowserContext')
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
@@ -221,7 +231,7 @@ async function charts(width, data, act = async () => {}) {
   try {
     await resize(width)
     await page('Page.enable')
-    await page('Page.addScriptToEvaluateOnNewDocument', { source: `(${instrument})(${JSON.stringify(data)})` })
+    await page('Page.addScriptToEvaluateOnNewDocument', { source: `(${instrument})(${JSON.stringify(data)}, ${points})` })
     await page('Page.navigate', { url })
     await waitFor(`!!document.querySelector('main input')`, 'app did not load')
     await evaluate(`document.querySelector('main input').focus()`)
@@ -403,6 +413,52 @@ describe('charts', { concurrency: 4 }, () => {
       })
     })
   }
+
+  const HALF_DRAWN = 250 // points over all charts, so about 50 in each
+  // The end cannot be told from what is painted when the newest points are out of view
+  const finish = ({ evaluate }) => evaluate(`(async () => {
+    window.finishDrawing()
+    while (performance.now() - window.lastPoint < 500) await new Promise((r) => setTimeout(r, 50))
+  })()`)
+
+  // Zoomed in so far that the points drawn by then fill the plot, and the newest leaves it
+  for (const [width, notches] of [[390, 12], [1280, 18]]) {
+    test(`zoom and position survive the end of the drawing at ${width}px`, async () => {
+      const whole = dateTexts(await charts(width, reply({})))
+      await charts(width, reply({}), async (page) => {
+        for (const chart of NAMES) {
+          await page.zoomIn(chart, notches)
+          await page.pan(chart, width / 4)
+        }
+        const zoomed = await page.read()
+        for (const [i, chart] of NAMES.entries()) assert.notDeepEqual(dateTexts(zoomed)[i], whole[i], chart)
+        await finish(page)
+        const done = await page.read()
+        assert.deepEqual(dateTexts(done), dateTexts(zoomed))
+        assert.deepEqual(tagTexts(done), tagTexts(zoomed), 'the newest visible prices changed')
+        checkPrices(done)
+      }, HALF_DRAWN)
+    })
+  }
+
+  test('an untouched chart shows every date after a resize while it is drawn', async () => {
+    const dates = (all) => all.map((c) => c.dates.labels.map((l) => [l.text, l.left.toFixed(1)]))
+    const turned = await charts(390, reply({}), async (page) => {
+      await page.resize(844)
+      await page.read()
+      await finish(page)
+    }, HALF_DRAWN)
+    assert.deepEqual(dates(turned), dates(await charts(844, reply({}))))
+  })
+
+  test("a flat forecast's chart has a price tag when panned to older prices while it is drawn", async () => {
+    const all = await charts(390, reply({ flat: true }), async (page) => {
+      await page.zoomIn('forecast', 12)
+      await page.pan('forecast', 100)
+      await finish(page)
+    }, HALF_DRAWN)
+    assert.equal(tagTexts(all)[1].length, 1)
+  })
 
   test('prices stay on the axis when only the forecast is in view', async () => {
     checkPrices(await charts(390, reply({}), ({ zoomIn }) => zoomIn('forecast', 40)))

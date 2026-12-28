@@ -24,11 +24,12 @@ const stubs = {
           drawn.lines.push(line)
           return {
             update: ({ time, value }) => line.points.push([time, value]),
+            lastValueData: () => ({ noData: false }),
             applyOptions: ({ color }) => line.recolored.push(color),
           }
         },
         applyOptions() {},
-        timeScale: () => ({ fitContent() { drawn.done() }, subscribeVisibleLogicalRangeChange() {} }),
+        timeScale: () => ({ options: () => ({ barSpacing: 6 }), scrollPosition: () => 0, fitContent() { drawn.done() }, subscribeVisibleLogicalRangeChange() {} }),
       }
     }
   `,

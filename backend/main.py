@@ -142,8 +142,12 @@ def train(ticker: str):
             logger.exception("Training %s failed", ticker)
             _set_state(ticker, status="error", error_message=_SERVER_ERROR)
 
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
+    try:
+        threading.Thread(target=_run, daemon=True).start()
+    except Exception:
+        # Without this the ticker would stay "training" until a restart
+        _set_state(ticker, status="error", error_message=_SERVER_ERROR)
+        raise
     return {"status": "started"}
 
 

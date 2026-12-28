@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { createChart, ColorType, LineSeries } from 'lightweight-charts'
 import { animateChartData } from '../utils/animateChartData'
 import { clearAxisLabels } from '../utils/clearAxisLabels'
-import { followWidth, showWholeChart } from '../utils/chartView'
+import { followWidth, showWholeChart, SWIPES } from '../utils/chartView'
 import { priceFormat } from '../utils/priceDecimals'
 import { useThemeValue } from '../hooks/useTheme'
 
@@ -91,7 +91,7 @@ export default function PriceChart({ dates, actual, predicted, decimals = 2, ani
       <h3 style={{ background: 'var(--bg)', color: 'var(--text)', fontSize: 14, fontWeight: 600, paddingBottom: 12 }}>
         Actual vs Predicted (Test Period)
       </h3>
-      <div ref={containerRef} />
+      <div ref={containerRef} style={SWIPES} />
     </div>
   )
 }

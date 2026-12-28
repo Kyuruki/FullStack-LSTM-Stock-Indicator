@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { createChart, ColorType, LineStyle, LineSeries } from 'lightweight-charts'
 import { animateChartData } from '../utils/animateChartData'
 import { clearAxisLabels } from '../utils/clearAxisLabels'
-import { followWidth, showWholeChart } from '../utils/chartView'
+import { followWidth, showWholeChart, SWIPES } from '../utils/chartView'
 import { priceFormat } from '../utils/priceDecimals'
 import { useThemeValue } from '../hooks/useTheme'
 
@@ -115,9 +115,11 @@ export default function ForecastChart({
       cancelForecast = animateChartData(forecastSeries, forecastData, animationSpeed, () => {
         // With the forecast panned out of view, the actual line needs its own label again
         if (sameEnd) {
-          chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+          const labelActual = () => {
             actualSeries.applyOptions({ lastValueVisible: forecastSeries.lastValueData(false).noData })
-          })
+          }
+          labelActual() // the user may have panned already
+          chart.timeScale().subscribeVisibleLogicalRangeChange(labelActual)
         }
         showWholeChart(chart, localization)
       })
@@ -174,7 +176,7 @@ export default function ForecastChart({
           ))}
         </div>
       </div>
-      <div ref={containerRef} />
+      <div ref={containerRef} style={SWIPES} />
     </div>
   )
 }

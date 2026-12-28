@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { createChart, ColorType, LineStyle, LineSeries, AreaSeries } from 'lightweight-charts'
 import { animateChartData } from '../utils/animateChartData'
 import { clearAxisLabels } from '../utils/clearAxisLabels'
-import { followWidth, showWholeChart } from '../utils/chartView'
+import { followWidth, showWholeChart, SWIPES } from '../utils/chartView'
 import { priceFormat } from '../utils/priceDecimals'
 import { useThemeValue } from '../hooks/useTheme'
 
@@ -103,7 +103,7 @@ export default function ErrorChart({ dates, error, testRmse, decimals = 2, anima
       <h3 style={{ background: 'var(--bg)', color: 'var(--text)', fontSize: 14, fontWeight: 600, paddingBottom: 12 }}>
         Prediction Error
       </h3>
-      <div ref={containerRef} />
+      <div ref={containerRef} style={SWIPES} />
     </div>
   )
 }

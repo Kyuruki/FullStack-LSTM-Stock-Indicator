@@ -204,3 +204,31 @@ def test_crash_in_training_does_not_show_internal_details(client, caplog):
     assert status["status"] == "error"
     assert status["error_message"] == SERVER_ERROR
     assert INTERNAL in caplog.text and "Traceback" in caplog.text
+
+
+def test_training_that_cannot_start_can_be_tried_again(caplog):
+    """The system can run out of threads. The ticker must not stay "training"."""
+    import main
+    client = TestClient(main.app, raise_server_exceptions=False)
+
+    class NoThread:
+        def __init__(self, target, daemon):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    with patch.dict(main.training_state, clear=True):
+        with patch("main.threading.Thread", NoThread):
+            refused = client.post("/train?ticker=AAPL", headers={"Origin": PAGE})
+        status = client.get("/status?ticker=AAPL").json()
+        with patch("main.threading.Thread"):
+            retried = client.post("/train?ticker=AAPL").json()
+
+    assert refused.status_code == 500
+    assert refused.json() == {"detail": SERVER_ERROR}
+    assert refused.headers["access-control-allow-origin"] == PAGE
+    assert status["status"] == "error"
+    assert status["error_message"] == SERVER_ERROR
+    assert retried == {"status": "started"}
+    assert "can't start new thread" in caplog.text

@@ -34,7 +34,9 @@ export default function CustomCursor() {
       if (e.pointerType === 'touch') return
       mouseX = mouseY = curX = curY = AWAY
       away = true
-      raf ??= requestAnimationFrame(loop)
+      // Drawn now, as a page being left gets no more frames
+      cancelAnimationFrame(raf)
+      loop()
     }
 
     const loop = () => {
@@ -52,10 +54,12 @@ export default function CustomCursor() {
     const page = document.documentElement
     window.addEventListener('pointermove', onMove)
     page.addEventListener('pointerleave', onLeave)
+    window.addEventListener('pagehide', onLeave) // Back can show this page again as it was left
 
     return () => {
       window.removeEventListener('pointermove', onMove)
       page.removeEventListener('pointerleave', onLeave)
+      window.removeEventListener('pagehide', onLeave)
       cancelAnimationFrame(raf)
     }
   }, [])

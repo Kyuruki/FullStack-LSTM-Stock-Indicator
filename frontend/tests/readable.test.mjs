@@ -1084,12 +1084,12 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.deepEqual(await native(), ['light', 'light'])
   })
 
-  // Touches the page like a finger: down at x, y, then up after moving by `dy`
-  const finger = async ({ page }, x, y, dy = 0) => {
+  // Touches the page like a finger: down at x, y, then up after moving by `dy` and `dx`
+  const finger = async ({ page }, x, y, dy = 0, dx = 0) => {
     await page('Emulation.setTouchEmulationEnabled', { enabled: true })
     await page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
-    for (let i = 1; dy && i <= 10; i++) {
-      await page('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + dy * i / 10 }] })
+    for (let i = 1; (dy || dx) && i <= 10; i++) {
+      await page('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / 10, y: y + dy * i / 10 }] })
     }
     await page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   }
@@ -1110,6 +1110,30 @@ describe('dashboard', { concurrency: 4 }, () => {
         await app.waitFor(`scrollY < ${top} - 50`, 'the page stays put')
       })
     }
+  }
+
+  // Chrome cancels a touch when it takes it over, here to go back or forward in the history
+  for (const [i, name] of ['price', 'error', 'forecast'].entries()) {
+    test(`a finger swiping sideways over the ${name} chart is not taken as Back or Forward`, async (t) => {
+      const app = await open(t, 390)
+      await SCREENS.results(app)
+      await app.page('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+      await app.evaluate(`addEventListener('pointercancel', () => { window.taken = true }, true)`)
+      const middles = await app.evaluate(`(() => {
+        const [prices, dates] = document.querySelectorAll('table')[${i}].rows
+        prices.scrollIntoView({ block: 'center' })
+        return Object.entries({ plot: prices.cells[1], 'price axis': prices.cells[2], 'date axis': dates.cells[1] }).map(([part, el]) => {
+          const r = el.getBoundingClientRect()
+          return { part, x: r.x + r.width / 2, y: r.y + r.height / 2 }
+        })
+      })()`)
+      for (const { part, x, y } of middles) {
+        for (const dx of [-120, 30]) {
+          await finger(app, x, y, 0, dx)
+          assert.equal(await app.evaluate('!!window.taken'), false, `${part}, ${dx}px`)
+        }
+      }
+    })
   }
 
   test('the cursor ring follows a mouse but does not appear where a finger taps', async (t) => {

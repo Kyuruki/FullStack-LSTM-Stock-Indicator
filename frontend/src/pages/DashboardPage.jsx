@@ -38,6 +38,8 @@ export default function DashboardPage() {
 
   const idle    = status === 'idle'
   const loading = status === 'loading'
+  const typed   = tickerText.trim().toUpperCase()
+  const trainsOther = (status === 'untrained' || status === 'error') && !!typed && typed !== currentTicker
   const decimals = data ? priceDecimals([...data.actual, data.last_known_close]) : 2
 
   return (
@@ -75,7 +77,7 @@ export default function DashboardPage() {
           onLoad={handleLoad}
           onTrain={trainTicker}
           status={status}
-          apiError={apiError}
+          trainsOther={trainsOther}
           inputRef={inputRef}
           centered={idle}
         />
@@ -90,6 +92,29 @@ export default function DashboardPage() {
         onRemove={remove}
         inputRef={inputRef}
       />
+
+      {/* Below the chips, so they stay in place when a message comes or goes. The alert is always
+          on the page, because some screen readers miss one that arrives with its text */}
+      <div role="alert">
+        {apiError && (
+          <p
+            className="over-lines"
+            style={{ width: 'fit-content', color: 'var(--error)', fontSize: 11, letterSpacing: '0.04em', marginTop: 16, marginBottom: 0, overflowWrap: 'anywhere' }}
+          >
+            {apiError}
+          </p>
+        )}
+      </div>
+
+      {trainsOther && (
+        <p
+          id="train-target"
+          className="over-lines"
+          style={{ width: 'fit-content', color: 'var(--text)', fontSize: 12, letterSpacing: '0.04em', marginTop: 16, marginBottom: 0, overflowWrap: 'anywhere' }}
+        >
+          {`Train Model will train ${typed}, not ${currentTicker}.`}
+        </p>
+      )}
 
       {/* Everything below only shows when not idle */}
       {!idle && (

@@ -99,12 +99,13 @@ const PREDICTION = {
 function instrument(theme, prediction, watchlist) {
   localStorage.setItem('theme', theme)
   localStorage.setItem('watchlist', JSON.stringify(watchlist))
-  window.backend = { predict: prediction, offline: false, status: 'training', hold: false }
+  window.backend = { predict: prediction, offline: false, status: 'training', hold: false, holdTrain: false }
   window.requests = []
   window.fetch = async (address) => {
     const { pathname: path, searchParams } = new URL(address)
     if (path !== '/status') window.requests.push(`${path} ${searchParams.get('ticker')}`)
     while (window.backend.hold && path === '/predict') await new Promise((r) => setTimeout(r, 20))
+    while (window.backend.holdTrain && path === '/train') await new Promise((r) => setTimeout(r, 20))
     if (window.backend.offline) throw new TypeError('Failed to fetch')
     return new Response(JSON.stringify(path === '/predict' ? window.backend.predict
       : path === '/status' ? { status: window.backend.status, progress: 40 } : { status: 'started' }))
@@ -329,6 +330,23 @@ describe('dashboard', { concurrency: 4 }, () => {
       await app.shows('7-Day Forecast')
       assert.equal(await top(), start, 'moved when the results appeared')
     })
+
+    test(`the ticker chips stay in place when an error appears at ${width}px`, async (t) => {
+      const app = await open(t, width)
+      const top = () => app.evaluate(`${chips}.top`)
+      await SCREENS.results(app)
+      const start = await top()
+      await app.type('tsla') // so the note about what Train Model trains appears too
+      await app.backend({ status: 'error' })
+      await app.press('Retrain')
+      await app.shows('Training failed')
+      await app.shows('will train TSLA')
+      assert.equal(await top(), start, 'moved when the training failed')
+      await app.backend({ offline: true })
+      await app.press('AAPL')
+      await app.shows(OFFLINE)
+      assert.equal(await top(), start, 'moved when the load failed')
+    })
   }
 
   test('the ticker box has a name and errors are announced', async (t) => {
@@ -388,6 +406,22 @@ describe('dashboard', { concurrency: 4 }, () => {
     await app.waitFor(`!!${mainButton('Retrain')}`, 'the retry did not finish')
     await app.shows('LSTM model RMSE')
     assert.equal(await app.evaluate(`document.querySelector('main').innerText.includes('${EARLIER}')`), false)
+  })
+
+  test('losing a training after its ticker was loaded again does not call those results earlier ones', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.results(app)
+    await app.backend({ holdTrain: true })
+    await app.press('Retrain')
+    await app.press('AAPL')
+    await app.shows('7-Day Forecast')
+    await app.backend({ holdTrain: false })
+    await new Promise((r) => setTimeout(r, 300)) // the /train reply arrives, and only then the backend goes away
+    await app.backend({ offline: true })
+    await app.waitFor(`document.querySelector('main [role=alert]').textContent.includes('Lost connection')`, 'the training was not followed')
+    await app.shows('LSTM model RMSE')
+    assert.equal(await app.evaluate(`document.querySelectorAll('main table').length`), 3, 'charts')
+    assert.equal(await app.evaluate(`document.querySelector('main').innerText.includes('earlier results')`), false)
   })
 
   for (const width of [320, 390]) {

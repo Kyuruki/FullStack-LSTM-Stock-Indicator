@@ -1,8 +1,11 @@
 import { ignoreHeldEnter } from '../utils/ignoreHeldEnter'
 
-/** `ticker` is the text in the box; `currentTicker` is the ticker the page shows. */
+/**
+ * `ticker` is the text in the box; `currentTicker` is the ticker the page shows.
+ * `trainsOther` is true when Train Model would train the one in the box, and the page says so.
+ */
 export default function TickerBar({
-  ticker, setTicker, currentTicker, onLoad, onTrain, status, apiError, inputRef, centered = false,
+  ticker, setTicker, currentTicker, onLoad, onTrain, status, trainsOther, inputRef, centered = false,
 }) {
   const typed = ticker.trim().toUpperCase()
 
@@ -23,7 +26,6 @@ export default function TickerBar({
   const isTraining  = status === 'training' || status === 'loading'
   const canTrain    = status === 'untrained' || status === 'error'
   const showRetrain = status === 'complete'
-  const trainsOther = canTrain && typed && typed !== currentTicker
 
   const inlineBtn = {
     width:         'auto',
@@ -100,24 +102,6 @@ export default function TickerBar({
           </button>
         )}
       </form>
-
-      {/* Always on the page, because some screen readers miss an alert that arrives with its text */}
-      <div role="alert">
-        {apiError && (
-          <p style={{ color: 'var(--error)', fontSize: 11, letterSpacing: '0.04em', marginTop: 8, marginBottom: 0, overflowWrap: 'anywhere' }}>
-            {apiError}
-          </p>
-        )}
-      </div>
-
-      {trainsOther && (
-        <p
-          id="train-target"
-          style={{ color: 'var(--text)', fontSize: 12, letterSpacing: '0.04em', marginTop: 8, marginBottom: 0, overflowWrap: 'anywhere' }}
-        >
-          {`Train Model will train ${typed}, not ${currentTicker}.`}
-        </p>
-      )}
     </div>
   )
 }

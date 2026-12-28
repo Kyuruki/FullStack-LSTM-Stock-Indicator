@@ -14,7 +14,8 @@ const MAX_FAILED_POLLS = 3 // in a row, before giving up
  *                  before a training that failed
  *   status       — "idle" | "loading" | "untrained" | "training" | "complete" | "error"
  *   progress     — int 0–100
- *   apiError     — string or null
+ *   apiError     — string or null. With status "loading", "untrained" or "complete", what went
+ *                  wrong with a training that was still running when this ticker was loaded again
  *   currentTicker — string or null (last ticker passed to loadTicker)
  *   loadTicker   — async (ticker) => bool (false = network or server error, or invalid ticker)
  *   trainTicker  — async (ticker) => void
@@ -33,6 +34,8 @@ export function useLSTMApi() {
   const trainingRef    = useRef(null)
   // Results of the last load, to show again if a retrain of that ticker fails
   const loadedRef      = useRef(null)
+  // Tickers whose training finished but whose new results have not been loaded yet
+  const finishedRef    = useRef(new Set())
   const { requestPermission, notify } = useNotification()
 
   function stopPolling() {
@@ -53,6 +56,12 @@ export function useLSTMApi() {
     setStatus('loading')
     setProgress(0)
     setCurrentTicker(ticker)
+    const showFailure = (message) => {
+      setApiError(finishedRef.current.has(ticker)
+        ? `Training of ${ticker} finished, but its results did not load. Load ${ticker} to try again. ${message}`
+        : message)
+      setStatus('error')
+    }
 
     try {
       const res = await fetch(
@@ -61,13 +70,18 @@ export function useLSTMApi() {
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
         if (latestRef.current !== request) return false
-        setApiError(err.detail || 'Could not load this ticker')
-        setStatus('error')
+        showFailure(err.detail || 'Could not load this ticker')
         return false
       }
       const json = await res.json()
       if (latestRef.current !== request) return true
-      if (json.status === 'untrained') {
+      finishedRef.current.delete(ticker)
+      if (json.status === 'untrained' && trainingRef.current?.ticker === ticker) {
+        // Its first training is still running, so go back to showing that
+        latestRef.current = trainingRef.current
+        setProgress(trainingRef.current.progress)
+        setStatus('training')
+      } else if (json.status === 'untrained') {
         setStatus('untrained')
       } else {
         loadedRef.current = { ticker, data: json }
@@ -77,23 +91,29 @@ export function useLSTMApi() {
       return true
     } catch {
       if (latestRef.current !== request) return false
-      setApiError('Cannot reach backend. Is it running on port 8000?')
-      setStatus('error')
+      showFailure('Cannot reach backend. Is it running on port 8000?')
       return false
     }
   }, [])
 
   const trainTicker = useCallback(
     async (ticker) => {
-      const request = { ticker }
+      const request = { ticker, progress: 0 }
       latestRef.current = request
       trainingRef.current = request
       // Training continues in the background if another ticker is selected
       const isSelected = () => latestRef.current.ticker === ticker
       const showFailure = (message) => {
-        if (loadedRef.current?.ticker === ticker) setData(loadedRef.current.data)
         setApiError(message)
+        // The ticker was loaded again since: leave what that load shows, or is about to show
+        if (latestRef.current !== request) return
+        if (loadedRef.current?.ticker === ticker) setData(loadedRef.current.data)
         setStatus('error')
+      }
+      const notStarted = (message) => {
+        if (trainingRef.current !== request) return
+        trainingRef.current = null
+        if (isSelected()) showFailure(latestRef.current === request ? message : `The training request failed. ${message}`)
       }
 
       requestPermission()
@@ -110,17 +130,16 @@ export function useLSTMApi() {
           method: 'POST',
         })
       } catch {
-        if (latestRef.current !== request) return
-        showFailure('Cannot reach backend. Is it running on port 8000?')
+        notStarted('Cannot reach backend. Is it running on port 8000?')
         return
       }
       if (!res.ok) {
         // Nothing was started, so /status would describe an older training
         const err = await res.json().catch(() => ({}))
-        if (latestRef.current !== request) return
-        showFailure(err.detail || 'Could not start training')
+        notStarted(err.detail || 'Could not start training')
         return
       }
+      finishedRef.current.delete(ticker)
       if (trainingRef.current !== request) return
 
       // The backend marks the ticker as training before it answers /train, so
@@ -143,19 +162,22 @@ export function useLSTMApi() {
             if (poll < healthyPoll) return
             healthyPoll = poll
             failedPolls = failedPolls.filter((failed) => failed > poll)
-            setProgress(json.progress ?? 0)
+            request.progress = json.progress ?? 0
+            setProgress(request.progress)
           } else if (json.status === 'complete') {
             stopPolling()
             trainingRef.current = null // ignore polls still in flight
+            finishedRef.current.add(ticker)
             if (isSelected()) loadTicker(ticker)
             notify(ticker) // last, because some browsers throw here
           } else if (json.status === 'error' || json.status === 'idle') {
             stopPolling()
             trainingRef.current = null
             if (!isSelected()) return
-            showFailure(json.status === 'idle'
-              ? 'Training was interrupted. The backend may have restarted.'
-              : json.error_message || 'Training failed')
+            if (json.status === 'idle') showFailure('Training was interrupted. The backend may have restarted.')
+            else if (!json.error_message) showFailure('Training failed')
+            // Beside a newer load, the reason alone would read as if the load had failed
+            else showFailure(latestRef.current === request ? json.error_message : `Training failed: ${json.error_message}`)
           } else {
             throw new Error('Unexpected status reply')
           }

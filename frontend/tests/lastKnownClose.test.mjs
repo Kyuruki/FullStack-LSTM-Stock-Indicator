@@ -10,7 +10,7 @@ const stubs = {
     export const control = { states: [] }
     export const useState = (initial) =>
       [control.states.length ? control.states.shift() : initial, () => {}]
-    export const useRef = (current) => ({ current: current ?? { clientWidth: 300, focus() {} } })
+    export const useRef = (current) => ({ current: current ?? { clientWidth: 300, focus() {}, scrollIntoView() {} } })
     export const useEffect = (fn) => { fn() }
   `,
   '/charts-stub.js': `

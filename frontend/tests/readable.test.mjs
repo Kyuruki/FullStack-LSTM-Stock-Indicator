@@ -643,6 +643,78 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.equal(await app.evaluate(FOCUSED), 'Export ▾')
   })
 
+  test('a finger tap on a chart closes the Export menu, one inside the menu does not', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.results(app)
+    await app.page('Emulation.setTouchEmulationEnabled', { enabled: true })
+    const tap = async (element) => {
+      const [x, y] = await app.evaluate(`(() => {
+        const r = ${element}.getBoundingClientRect()
+        return [r.right - 12, r.y + r.height / 2]
+      })()`)
+      await app.page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      await app.page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    await tap(mainButton('Export ▾'))
+    await app.waitFor(`!!${mainButton('Export')}`, 'the menu did not open')
+    await tap(`document.querySelector('main label')`)
+    await app.waitFor(`document.querySelector('main input[type=checkbox]')?.checked === false`, 'the tap did not untick the box')
+    // The plot itself: the chart library keeps the browser from making a click of this tap
+    await tap(`document.querySelector('main table').rows[0].cells[1]`)
+    await app.waitFor(`!${mainButton('Export')}`, 'the menu did not close')
+  })
+
+  test('the Export menu opens on the screen from a button near the bottom of it', async (t) => {
+    const app = await open(t, 320)
+    await SCREENS.results(app)
+    await app.page('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: true })
+    const box = (element) => app.evaluate(`(() => {
+      const r = ${element}.getBoundingClientRect()
+      return { top: r.top, bottom: innerHeight - r.bottom }
+    })()`)
+    await app.evaluate(`${mainButton('Export ▾')}.scrollIntoView({ block: 'end' })`)
+    assert.ok((await box(mainButton('Export ▾'))).bottom < 20, 'the button is not near the bottom')
+    await app.press('Export ▾')
+    await app.waitFor(`!!${mainButton('Export')}`, 'the menu did not open')
+    const menu = await box(`${mainButton('Export')}.parentElement`)
+    assert.ok(menu.bottom >= 0, `the menu ends ${-menu.bottom}px below the screen`)
+    assert.ok(menu.top >= 0)
+  })
+
+  test('only the main mouse button closes the Export menu from outside', async (t) => {
+    const app = await open(t, 1280)
+    await SCREENS.results(app)
+    const [x, y] = await app.evaluate(`(() => {
+      const r = document.querySelector('main table').rows[0].cells[1].getBoundingClientRect()
+      return [r.right - 12, r.y + r.height / 2]
+    })()`)
+    const press = async (button) => {
+      for (const type of ['mousePressed', 'mouseReleased'])
+        await app.page('Input.dispatchMouseEvent', { type, button, x, y, clickCount: 1 })
+    }
+    await app.evaluate(`${mainButton('Export ▾')}.click()`)
+    await app.waitFor(`!!${mainButton('Export')}`, 'the menu did not open')
+    for (const button of ['right', 'middle']) {
+      await press(button)
+      assert.ok(await app.evaluate(`!!${mainButton('Export')}`), `the ${button} button closed the menu`)
+    }
+    await press('left')
+    await app.waitFor(`!${mainButton('Export')}`, 'the menu did not close')
+  })
+
+  test('holding Enter down opens the Export menu once and saves one file', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.results(app)
+    await app.evaluate(`window.saves = 0; HTMLAnchorElement.prototype.click = () => { window.saves++ }`)
+    await app.evaluate(`${mainButton('Export ▾')}.focus()`)
+    await app.enter(6)
+    assert.ok(await app.evaluate(`!!${mainButton('Export')}`), 'the menu is not open')
+    await app.evaluate(`${mainButton('Export')}.focus()`)
+    await app.enter(6)
+    assert.equal(await app.evaluate('window.saves'), 1)
+    assert.ok(await app.evaluate(`!${mainButton('Export')}`), 'the menu opened again')
+  })
+
   // The tickers of the chips on the page and in storage, pinned ones with a star
   const CHIPS = `[...document.querySelectorAll('main button')].filter((b) => /^(Unp|P)in /.test(b.ariaLabel))
     .map((b) => b.ariaLabel.replace(/^Unpin (.*)/, '★$1').replace(/^Pin /, '')).join(' ')`

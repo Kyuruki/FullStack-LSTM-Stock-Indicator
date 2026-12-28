@@ -10,7 +10,8 @@ const MAX_FAILED_POLLS = 3 // in a row, before giving up
  * Hook for all LSTM backend communication.
  *
  * Exposes:
- *   data         — full /predict payload or null
+ *   data         — full /predict payload or null. With status "error", the results from
+ *                  before a training that failed
  *   status       — "idle" | "loading" | "untrained" | "training" | "complete" | "error"
  *   progress     — int 0–100
  *   apiError     — string or null
@@ -30,6 +31,8 @@ export function useLSTMApi() {
   // of order, so only these may change what is shown for the selected ticker.
   const latestRef      = useRef(null)
   const trainingRef    = useRef(null)
+  // Results of the last load, to show again if a retrain of that ticker fails
+  const loadedRef      = useRef(null)
   const { requestPermission, notify } = useNotification()
 
   function stopPolling() {
@@ -44,6 +47,7 @@ export function useLSTMApi() {
   const loadTicker = useCallback(async (ticker) => {
     const request = { ticker }
     latestRef.current = request
+    loadedRef.current = null
     setApiError(null)
     setData(null)
     setStatus('loading')
@@ -66,6 +70,7 @@ export function useLSTMApi() {
       if (json.status === 'untrained') {
         setStatus('untrained')
       } else {
+        loadedRef.current = { ticker, data: json }
         setData(json)
         setStatus('complete')
       }
@@ -85,6 +90,11 @@ export function useLSTMApi() {
       trainingRef.current = request
       // Training continues in the background if another ticker is selected
       const isSelected = () => latestRef.current.ticker === ticker
+      const showFailure = (message) => {
+        if (loadedRef.current?.ticker === ticker) setData(loadedRef.current.data)
+        setApiError(message)
+        setStatus('error')
+      }
 
       requestPermission()
       setApiError(null)
@@ -101,16 +111,14 @@ export function useLSTMApi() {
         })
       } catch {
         if (latestRef.current !== request) return
-        setApiError('Cannot reach backend. Is it running on port 8000?')
-        setStatus('error')
+        showFailure('Cannot reach backend. Is it running on port 8000?')
         return
       }
       if (!res.ok) {
         // Nothing was started, so /status would describe an older training
         const err = await res.json().catch(() => ({}))
         if (latestRef.current !== request) return
-        setApiError(err.detail || 'Could not start training')
-        setStatus('error')
+        showFailure(err.detail || 'Could not start training')
         return
       }
       if (trainingRef.current !== request) return
@@ -145,8 +153,7 @@ export function useLSTMApi() {
             stopPolling()
             trainingRef.current = null
             if (!isSelected()) return
-            setStatus('error')
-            setApiError(json.status === 'idle'
+            showFailure(json.status === 'idle'
               ? 'Training was interrupted. The backend may have restarted.'
               : json.error_message || 'Training failed')
           } else {
@@ -160,8 +167,7 @@ export function useLSTMApi() {
           stopPolling()
           trainingRef.current = null
           if (!isSelected()) return
-          setApiError('Lost connection to backend during training')
-          setStatus('error')
+          showFailure('Lost connection to backend during training')
         }
       }, POLL_INTERVAL)
     },

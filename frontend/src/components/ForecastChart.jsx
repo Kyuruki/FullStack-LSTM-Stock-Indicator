@@ -112,6 +112,12 @@ export default function ForecastChart({
     // Actual animates first, then forecast draws, then fitContent
     const cancelActual = animateChartData(actualSeries, actualData, animationSpeed, () => {
       cancelForecast = animateChartData(forecastSeries, forecastData, animationSpeed, () => {
+        // With the forecast panned out of view, the actual line needs its own label again
+        if (sameEnd) {
+          chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+            actualSeries.applyOptions({ lastValueVisible: forecastSeries.lastValueData(false).noData })
+          })
+        }
         showWholeChart(chart, localization)
       })
     })

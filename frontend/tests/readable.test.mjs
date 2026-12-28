@@ -191,6 +191,13 @@ const SCREENS = {
     await press('AAPL')
     await shows('7-Day Forecast')
   },
+  'a failed retrain': async ({ backend, press, shows }) => {
+    await SCREENS.results({ press, shows })
+    await backend({ status: 'error' })
+    await press('Retrain')
+    await shows('Training failed')
+    await shows('7-Day Forecast')
+  },
 }
 
 // Fills the animated background with magenta, as if there were a line everywhere.
@@ -268,7 +275,7 @@ describe('dashboard', { concurrency: 4 }, () => {
           assert.ok(texts > 5)
           assert.deepEqual(covered, [])
           // The lines still show around the text. The charts fill most of the results screen.
-          assert.ok(share > (name === 'results' ? 0.05 : 0.6), `only ${share} of the page still shows the animation`)
+          assert.ok(share > (['results', 'a failed retrain'].includes(name) ? 0.05 : 0.6), `only ${share} of the page still shows the animation`)
         })
       }
     }
@@ -358,6 +365,29 @@ describe('dashboard', { concurrency: 4 }, () => {
     await app.backend({ offline: false })
     await app.press('Train Model')
     await app.shows('400 / 1000')
+  })
+
+  test('a failed retrain keeps the earlier results, says so, and can be tried again', async (t) => {
+    const app = await open(t, 390)
+    const EARLIER = 'These are the earlier results'
+    await SCREENS.results(app)
+    assert.equal(await app.evaluate(`document.querySelector('main').innerText.includes('${EARLIER}')`), false)
+    for (const label of ['Retrain', 'Train Model']) { // the first try and the retry both fail
+      await app.backend({ status: 'training' })
+      await app.press(label)
+      await app.shows('400 / 1000')
+      await app.backend({ status: 'error' })
+      await app.shows('Training failed')
+      await app.shows(EARLIER)
+      await app.shows('LSTM model RMSE')
+      await app.shows('Export ▾')
+      assert.equal(await app.evaluate(`document.querySelectorAll('main table').length`), 3, 'charts')
+    }
+    await app.backend({ status: 'complete' })
+    await app.press('Train Model')
+    await app.waitFor(`!!${mainButton('Retrain')}`, 'the retry did not finish')
+    await app.shows('LSTM model RMSE')
+    assert.equal(await app.evaluate(`document.querySelector('main').innerText.includes('${EARLIER}')`), false)
   })
 
   for (const width of [320, 390]) {
@@ -515,5 +545,48 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.equal(await expanded(), true)
     await app.press('Export')
     assert.equal(await expanded(), false)
+  })
+
+  // Presses Escape with the Export menu open and the focus on `element`
+  const escapeFrom = async (t, element) => {
+    const app = await open(t, 390)
+    await SCREENS.results(app)
+    await app.press('Export ▾')
+    await app.waitFor(`!!${mainButton('Export')}`, 'the menu did not open')
+    await app.page('Emulation.setFocusEmulationEnabled', { enabled: true })
+    await app.evaluate(`${element}.focus()`)
+    const key = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }
+    await app.page('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
+    await app.page('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+    await app.waitFor(`!${mainButton('Export')}`, 'the menu did not close')
+    return app.evaluate(FOCUSED)
+  }
+
+  for (const [name, element] of [
+    ['a checkbox', `document.querySelector('main input[type=checkbox]')`],
+    ['its Export button', mainButton('Export')],
+    ['the button that opened it', mainButton('Export ▾')],
+  ]) {
+    test(`Escape in the Export menu moves the focus from ${name} to the button that opens it`, async (t) => {
+      assert.equal(await escapeFrom(t, element), 'Export ▾')
+    })
+  }
+
+  test('Escape closes the Export menu without taking the focus from the ticker box', async (t) => {
+    assert.equal(await escapeFrom(t, `document.querySelector('main input')`), 'Ticker')
+  })
+
+  test('saving the export moves the focus to the button that opens the menu', async (t) => {
+    const app = await open(t, 390)
+    await SCREENS.results(app)
+    await app.press('Export ▾')
+    await app.waitFor(`!!${mainButton('Export')}`, 'the menu did not open')
+    // Notes the file instead of saving it
+    await app.evaluate(`HTMLAnchorElement.prototype.click = function () { window.saved = this.download }`)
+    await app.evaluate(`${mainButton('Export')}.focus()`)
+    await app.press('Export')
+    await app.waitFor(`!${mainButton('Export')}`, 'the menu did not close')
+    assert.match(await app.evaluate('window.saved'), /-export\.csv$/)
+    assert.equal(await app.evaluate(FOCUSED), 'Export ▾')
   })
 })

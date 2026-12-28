@@ -113,6 +113,22 @@ export default function DashboardPage() {
             </p>
           )}
 
+          {status === 'error' && data && (
+            <p
+              className="over-lines"
+              style={{
+                width:         'fit-content',
+                color:         'var(--text)',
+                fontSize:      12,
+                letterSpacing: '0.04em',
+                marginTop:     16,
+              }}
+            >
+              <strong>These are the earlier results.</strong>{' '}
+              The last training did not deliver new ones.
+            </p>
+          )}
+
           <MetricsRow
             trainRmse={data?.train_rmse}
             testRmse={data?.test_rmse}
@@ -120,7 +136,7 @@ export default function DashboardPage() {
             evaluation={data?.evaluation}
             dates={data?.dates}
             decimals={decimals}
-            visible={status === 'complete'}
+            visible={!!data}
           />
 
           {/* Loading skeletons */}
@@ -144,21 +160,19 @@ export default function DashboardPage() {
 
           {data && (
             <>
-              {status === 'complete' && (
-                <div style={{ marginBottom: 24 }}>
-                  <ExportButton
-                    ticker={currentTicker}
-                    dates={data.dates}
-                    actual={data.actual}
-                    predicted={data.predicted}
-                    residuals={data.error}
-                    lastKnownDate={data.last_known_date}
-                    lastKnownClose={data.last_known_close}
-                    forecastDates={data.forecast_dates}
-                    forecast={data.forecast}
-                  />
-                </div>
-              )}
+              <div style={{ marginBottom: 24 }}>
+                <ExportButton
+                  ticker={currentTicker}
+                  dates={data.dates}
+                  actual={data.actual}
+                  predicted={data.predicted}
+                  residuals={data.error}
+                  lastKnownDate={data.last_known_date}
+                  lastKnownClose={data.last_known_close}
+                  forecastDates={data.forecast_dates}
+                  forecast={data.forecast}
+                />
+              </div>
               <PriceChart
                 dates={data.dates}
                 actual={data.actual}

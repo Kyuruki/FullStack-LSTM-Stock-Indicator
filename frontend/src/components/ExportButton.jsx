@@ -16,11 +16,15 @@ export default function ExportButton({
   const [includePred,    setIncludePred]    = useState(true)
   const [includeForecast, setIncludeForecast] = useState(true)
   const wrapperRef = useRef(null)
+  const buttonRef  = useRef(null)
 
   useEffect(() => {
     if (!open) return
     function onKey(e) {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      // The menu disappears with the focus in it
+      if (wrapperRef.current?.contains(document.activeElement)) buttonRef.current.focus()
+      setOpen(false)
     }
     function onClick(e) {
       if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
@@ -69,6 +73,8 @@ export default function ExportButton({
     a.download = `${ticker}-export.csv`
     a.click()
     URL.revokeObjectURL(url)
+    // The menu disappears with the focus in it
+    buttonRef.current.focus()
     setOpen(false)
   }
 
@@ -77,6 +83,7 @@ export default function ExportButton({
   return (
     <div ref={wrapperRef} style={{ position: 'relative', display: 'inline-block' }}>
       <button
+        ref={buttonRef}
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         style={{

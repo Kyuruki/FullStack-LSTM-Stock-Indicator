@@ -408,6 +408,31 @@ describe('charts', { concurrency: 4 }, () => {
     checkPrices(await charts(390, reply({}), ({ zoomIn }) => zoomIn('forecast', 40)))
   })
 
+  for (const width of [390, 1280]) {
+    test(`a flat forecast's chart keeps one price tag while panning at ${width}px`, async () => {
+      await charts(width, reply({ flat: true }), async ({ read, zoomIn, pan }) => {
+        const tags = async () => {
+          const all = await read()
+          checkPrices(all)
+          return tagTexts(all)[1]
+        }
+        const start = await tags()
+        assert.equal(start.length, 1)
+        await zoomIn('forecast', 8)
+        const seen = new Set()
+        for (let i = 0; i < 4; i++) {
+          await pan('forecast', width / 3)
+          const now = await tags()
+          assert.equal(now.length, 1, `after ${i + 1} pans`)
+          seen.add(now[0])
+        }
+        assert.ok(seen.size > 1, 'the forecast never left the view')
+        for (let i = 0; i < 5; i++) await pan('forecast', -width / 3)
+        assert.deepEqual(await tags(), start, 'after panning back')
+      })
+    })
+  }
+
   test('a flat forecast is drawn thicker on phones only', async () => {
     const thickness = async (width) => (await charts(width, reply({ flat: true })))[1].forecastRows
     assert.ok(await thickness(320) >= 3, 'too thin at 320px')

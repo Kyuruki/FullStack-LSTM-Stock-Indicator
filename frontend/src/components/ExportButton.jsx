@@ -1,5 +1,6 @@
 // frontend/src/components/ExportButton.jsx
 import { useState, useEffect, useRef } from 'react'
+import { ignoreHeldEnter } from '../utils/ignoreHeldEnter'
 
 export default function ExportButton({
   ticker,
@@ -17,9 +18,12 @@ export default function ExportButton({
   const [includeForecast, setIncludeForecast] = useState(true)
   const wrapperRef = useRef(null)
   const buttonRef  = useRef(null)
+  const menuRef    = useRef(null)
 
   useEffect(() => {
     if (!open) return
+    // It opens below its button, which can be at the bottom of the screen
+    menuRef.current.scrollIntoView({ block: 'nearest' })
     function onKey(e) {
       if (e.key !== 'Escape') return
       // The menu disappears with the focus in it
@@ -31,11 +35,17 @@ export default function ExportButton({
         setOpen(false)
       }
     }
+    function onPointerUp(e) {
+      if (e.pointerType !== 'mouse') onClick(e)
+    }
     document.addEventListener('keydown', onKey)
     document.addEventListener('click', onClick)
+    // The charts keep a finger tap on them from becoming a click
+    document.addEventListener('pointerup', onPointerUp)
     return () => {
       document.removeEventListener('keydown', onKey)
       document.removeEventListener('click', onClick)
+      document.removeEventListener('pointerup', onPointerUp)
     }
   }, [open])
 
@@ -81,7 +91,7 @@ export default function ExportButton({
   const canExport = includePred || includeForecast
 
   return (
-    <div ref={wrapperRef} style={{ position: 'relative', display: 'inline-block' }}>
+    <div ref={wrapperRef} onKeyDown={ignoreHeldEnter} style={{ position: 'relative', display: 'inline-block' }}>
       <button
         ref={buttonRef}
         onClick={() => setOpen((v) => !v)}
@@ -103,6 +113,7 @@ export default function ExportButton({
 
       {open && (
         <div
+          ref={menuRef}
           style={{
             position:  'absolute',
             top:       '100%',

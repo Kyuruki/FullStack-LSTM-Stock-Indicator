@@ -4,7 +4,7 @@
  * Streams data points into a series one at a time using setTimeout so the line
  * draws progressively from the leftmost timestamp to the rightmost, mimicking
  * an EKG monitor. Uses the chart's incremental .update() method — no full
- * re-renders on each tick.
+ * re-renders on each tick. With reduced motion, the whole line is drawn at once.
  *
  * @param {ISeriesApi} series  - Lightweight Charts series instance (Line, Area, etc.)
  * @param {Array<{time: string, value: number}>} data - Full ordered data array
@@ -24,6 +24,13 @@ export function animateChartData(series, data, speed = 30, onComplete) {
     // All points drawn — fire completion callback if provided
     if (index >= data.length) {
       if (onComplete) onComplete()
+      return
+    }
+
+    if (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      series.setData(data)
+      index = data.length
+      timeoutId = setTimeout(tick, 0)
       return
     }
 

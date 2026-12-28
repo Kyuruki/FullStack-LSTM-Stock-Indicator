@@ -13,7 +13,9 @@ export default function CustomCursor() {
     let curX = -200, curY = -200
     let raf
 
+    // A tap also sends mousemove, which would leave the ring behind on a touch screen
     const onMove = (e) => {
+      if (e.pointerType === 'touch') return
       mouseX = e.clientX
       mouseY = e.clientY
     }
@@ -25,11 +27,11 @@ export default function CustomCursor() {
       raf = requestAnimationFrame(loop)
     }
 
-    window.addEventListener('mousemove', onMove)
+    window.addEventListener('pointermove', onMove)
     raf = requestAnimationFrame(loop)
 
     return () => {
-      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('pointermove', onMove)
       cancelAnimationFrame(raf)
     }
   }, [])

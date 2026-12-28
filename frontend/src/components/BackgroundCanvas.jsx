@@ -44,12 +44,13 @@ export default function BackgroundCanvas({ theme = 'dark' }) {
 
     const polygons = Array.from({ length: COUNT }, () => spawnPolygon(W, H))
 
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let rafId
     let prev = performance.now()
 
     function draw(now) {
       rafId      = requestAnimationFrame(draw)
-      const dt   = Math.min((now - prev) / 1000, 0.05)
+      const dt   = reducedMotion.matches ? 0 : Math.min((now - prev) / 1000, 0.05)
       prev       = now
 
       const t = themeRef.current
@@ -89,17 +90,24 @@ export default function BackgroundCanvas({ theme = 'dark' }) {
 
     draw(performance.now())
 
+    // On mobile, shrinking back to portrait reports a wider window until the charts narrow;
+    // visualViewport fires again once the layout settles.
     function onResize() {
-      W = window.innerWidth
-      H = window.innerHeight
+      const nextW = window.innerWidth
+      const nextH = window.innerHeight
+      if (nextW === W && nextH === H) return
+      W = nextW
+      H = nextH
       canvas.width  = W
       canvas.height = H
     }
     window.addEventListener('resize', onResize)
+    window.visualViewport?.addEventListener('resize', onResize)
 
     return () => {
       cancelAnimationFrame(rafId)
       window.removeEventListener('resize', onResize)
+      window.visualViewport?.removeEventListener('resize', onResize)
     }
   }, [])
 

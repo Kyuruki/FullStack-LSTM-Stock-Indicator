@@ -131,6 +131,22 @@ def test_status_returns_training_state(client):
     del training_state["TSLA"]
 
 
+def test_status_does_not_call_a_deleted_model_complete(client, tmp_path):
+    """The page loads the results of a finished training, and would find none."""
+    import main
+    done = {"status": "complete", "progress": 100, "train_rmse": 1.0,
+            "test_rmse": 2.0, "error_message": None}
+    with patch.dict(main.training_state, {"AAPL": done}, clear=True), \
+         patch("pipeline.WEIGHTS_DIR", str(tmp_path)):
+        without_model = client.get("/status?ticker=AAPL").json()
+        (tmp_path / "AAPL_model.pkl").touch()
+        with_model = client.get("/status?ticker=AAPL").json()
+
+    assert without_model["status"] == "idle"
+    assert without_model["progress"] == 0
+    assert with_model == done
+
+
 def test_failed_download_does_not_only_blame_the_ticker(client, tmp_path):
     """yfinance returns an empty table when Yahoo is unreachable as well as for
     an unknown ticker, so both replies must leave room for either."""

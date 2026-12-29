@@ -178,4 +178,8 @@ def status(ticker: str):
                 "detail": exc.detail,
             },
         )
-    return _get_state(ticker)
+    state = _get_state(ticker)
+    if state["status"] == "complete" and not is_trained(ticker):
+        # Its files were deleted since, so there are no results to load
+        return _DEFAULT_STATE
+    return state

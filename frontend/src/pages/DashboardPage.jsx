@@ -48,6 +48,7 @@ export default function DashboardPage() {
   const loading = status === 'loading'
   const typed   = tickerText.trim().toUpperCase()
   const trainsOther = (status === 'untrained' || status === 'error') && !!typed && typed !== currentTicker
+  const earlier = status === 'error' && !!data // results from before a training that failed
   const decimals = data ? priceDecimals([...data.actual, data.last_known_close]) : 2
 
   return (
@@ -78,6 +79,11 @@ export default function DashboardPage() {
           {/* Names the ticker here because it can be missing from the watchlist below */}
           {idle ? 'Stock Forecast' : `Stock Forecast: ${currentTicker}`}
         </p>
+        {/* Tells a screen reader, once, what others see from the progress bar and the charts */}
+        <span role="status" className="sr-only">
+          {status === 'training' && `The model for ${currentTicker} is training.`}
+          {status === 'complete' && `The forecast for ${currentTicker} is ready.`}
+        </span>
         <TickerBar
           ticker={tickerText}
           setTicker={setTickerText}
@@ -124,48 +130,40 @@ export default function DashboardPage() {
         </p>
       )}
 
+      {/* Always on the page, like the alert. What to do about a missing model is outside the
+          status, because it changes while another ticker is typed and would be read out again */}
+      <p
+        className={status === 'untrained' || earlier ? 'over-lines' : undefined}
+        style={status === 'untrained' || earlier ? {
+          width:         'fit-content',
+          color:         'var(--text)',
+          fontSize:      12,
+          letterSpacing: '0.04em',
+          marginTop:     16,
+        } : { margin: 0 }}
+      >
+        <span role="status">
+          {status === 'untrained' && (unreadable ? `The saved model for ${currentTicker} could not be read` : 'No model found for this ticker')}
+          {earlier && (
+            <>
+              <strong>These are the earlier results.</strong>{' '}
+              The last training did not deliver new ones.
+            </>
+          )}
+        </span>
+        {/* With another ticker typed, training would not replace this model */}
+        {status === 'untrained' && (unreadable && trainsOther ? '.' : (
+          <>
+            {' '}— <strong>Train Model</strong> {unreadable ? 'to replace it' : 'to get started'}.
+            Training takes 1–3 minutes.
+          </>
+        ))}
+      </p>
+
       {/* Everything below only shows when not idle */}
       {!idle && (
         <>
           <TrainingStatus progress={progress} visible={status === 'training'} />
-
-          {status === 'untrained' && (
-            <p
-              className="over-lines"
-              style={{
-                width:         'fit-content',
-                color:         'var(--text)',
-                fontSize:      12,
-                letterSpacing: '0.04em',
-                marginTop:     16,
-              }}
-            >
-              {unreadable ? `The saved model for ${currentTicker} could not be read` : 'No model found for this ticker'}
-              {/* With another ticker typed, training would not replace this model */}
-              {unreadable && trainsOther ? '.' : (
-                <>
-                  {' '}— <strong>Train Model</strong> {unreadable ? 'to replace it' : 'to get started'}.
-                  Training takes 1–3 minutes.
-                </>
-              )}
-            </p>
-          )}
-
-          {status === 'error' && data && (
-            <p
-              className="over-lines"
-              style={{
-                width:         'fit-content',
-                color:         'var(--text)',
-                fontSize:      12,
-                letterSpacing: '0.04em',
-                marginTop:     16,
-              }}
-            >
-              <strong>These are the earlier results.</strong>{' '}
-              The last training did not deliver new ones.
-            </p>
-          )}
 
           <MetricsRow
             trainRmse={data?.train_rmse}

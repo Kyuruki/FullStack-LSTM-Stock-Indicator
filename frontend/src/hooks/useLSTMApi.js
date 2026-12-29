@@ -201,13 +201,15 @@ export function useLSTMApi() {
   }
 
   const loadTicker = useCallback(async (ticker, isRepeat = false) => {
+    const stillUnreadable = isRepeat && latestRef.current?.unreadable
     const request = { ticker, loading: true }
     latestRef.current = request
     questionRef.current?.abort()
     loadedRef.current = null
     setApiError(missedRef.current.get(ticker) ?? null)
     setData(null)
-    setStatus('loading')
+    // Asking again about a model that cannot be read leaves that message, or it would be read out twice
+    if (!stillUnreadable) setStatus('loading')
     setProgress(0)
     setCurrentTicker(ticker)
     const showFailure = (message) => {
@@ -246,7 +248,8 @@ export function useLSTMApi() {
         setProgress(training.progress)
         setStatus('training')
       } else if (json.status === 'untrained') {
-        setUnreadable(json.unreadable === true)
+        request.unreadable = json.unreadable === true
+        setUnreadable(request.unreadable)
         setStatus('untrained')
         if (!isRepeat) findTraining(request)
       } else {

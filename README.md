@@ -98,7 +98,7 @@ The app will be available at `http://localhost:5173`.
 - **Data split**: first 80% of windows for training, last 20% held out, in date order
 - **Scaling**: fitted on training prices only
 - **Baseline**: predicts each close as the previous close. Model and baseline use the same held-out dates, original price units and RMSE
-- **Forecast**: 7-day autoregressive rollout from the last known window. For stocks, "7-day" means seven sessions from Monday to Friday, or on the days the ticker normally trades if those include weekends; exchange holidays are not accounted for
+- **Forecast**: 7-day autoregressive rollout from the last known window. For stocks, "7-day" means seven sessions from Monday to Friday, or on the days the ticker normally trades if those include weekends. The regular holidays of the New York exchanges are left out for tickers that trade there; other exchanges' holidays and one-off closures are not accounted for
 - **Data source**: Yahoo Finance via `yfinance` (from 2020-01-01)
 
 Model weights and scalers are saved per-ticker under `backend/weights/` and reused on subsequent loads.

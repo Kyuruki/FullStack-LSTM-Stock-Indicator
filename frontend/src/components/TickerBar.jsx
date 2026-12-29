@@ -2,10 +2,11 @@ import { ignoreHeldEnter } from '../utils/ignoreHeldEnter'
 
 /**
  * `ticker` is the text in the box; `currentTicker` is the ticker the page shows.
+ * `retraining` is true while a new training of `currentTicker` runs beside its results.
  * `trainsOther` is true when Train Model would train the one in the box, and the page says so.
  */
 export default function TickerBar({
-  ticker, setTicker, currentTicker, onLoad, onTrain, status, trainsOther, inputRef, centered = false,
+  ticker, setTicker, currentTicker, onLoad, onTrain, status, retraining, trainsOther, inputRef, centered = false,
 }) {
   const typed = ticker.trim().toUpperCase()
 
@@ -19,6 +20,7 @@ export default function TickerBar({
   }
 
   function handleRetrain() {
+    if (retraining) return
     if (!typed) setTicker(currentTicker) // so Train Model can retry it if this fails
     onTrain(currentTicker)
   }
@@ -77,6 +79,7 @@ export default function TickerBar({
           <button
             type="button"
             onClick={handleRetrain}
+            aria-disabled={retraining}
             style={{
               ...trainBtn,
               padding:     '9px 19px', // with the border, as tall as Train Model
@@ -84,6 +87,7 @@ export default function TickerBar({
               border:      '1px solid var(--text)',
               color:       'var(--text)',
               fontWeight:  600,
+              ...(retraining && { opacity: 0.5, cursor: 'not-allowed' }),
             }}
           >
             Retrain

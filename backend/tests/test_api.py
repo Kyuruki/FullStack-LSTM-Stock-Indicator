@@ -86,6 +86,43 @@ def test_predict_corrupt_weights_returns_untrained(client):
     assert resp.json()["status"] == "untrained"
 
 
+def test_predict_tells_that_a_new_training_runs(client):
+    """A page opened during a retrain gets the earlier results, and would not know.
+    The training can end while they are made, so it counts if it ran before that."""
+    import main
+
+    def fake_predict(ticker):
+        main._set_state(ticker, status="complete", progress=100)
+        return dict(MOCK_PAYLOAD)
+
+    running = {**main._DEFAULT_STATE, "status": "training", "progress": 42}
+    with patch.dict(main.training_state, {"AAPL": running}, clear=True), \
+         patch("main.is_trained", return_value=True), \
+         patch("main.run_predict", side_effect=fake_predict):
+        during = client.get("/predict?ticker=AAPL").json()
+        after = client.get("/predict?ticker=AAPL").json()
+
+    assert during == {**MOCK_PAYLOAD, "training_progress": 42}
+    assert after == MOCK_PAYLOAD
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_predict_without_a_model_tells_that_a_training_runs(client, unreadable):
+    """Else the page says that there is no model until /status answers too."""
+    import main
+    running = {**main._DEFAULT_STATE, "status": "training", "progress": 42}
+    expected = {"status": "untrained", **({"unreadable": True} if unreadable else {})}
+    with patch.dict(main.training_state, {"AAPL": running}, clear=True), \
+         patch("main.is_trained", return_value=unreadable), \
+         patch("main.run_predict", side_effect=main.UnreadableModelError("damaged")):
+        during = client.get("/predict?ticker=AAPL").json()
+        main._set_state("AAPL", status="error")
+        after = client.get("/predict?ticker=AAPL").json()
+
+    assert during == {**expected, "training_progress": 42}
+    assert after == expected
+
+
 def test_train_starts_background_job(client):
     """POST /train returns {status: started} and begins training."""
     with patch("main.is_trained", return_value=False), \

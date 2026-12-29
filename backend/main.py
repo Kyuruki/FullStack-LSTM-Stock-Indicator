@@ -100,10 +100,14 @@ def predict(ticker: str):
     """Return cached predictions or {status: untrained}.
 
     The latter has unreadable: true if there is a saved model that can't be loaded.
+    Both have training_progress if a training of the ticker is running.
     """
     ticker = _normalize_ticker(ticker)
+    # Read first: a training that ends meanwhile may be too late for this reply
+    state = _get_state(ticker)
+    running = {"training_progress": state["progress"]} if state["status"] == "training" else {}
     if not is_trained(ticker):
-        return {"status": "untrained"}
+        return {"status": "untrained", **running}
 
     try:
         payload = run_predict(ticker)
@@ -112,13 +116,13 @@ def predict(ticker: str):
         raise HTTPException(status_code=400, detail=str(exc))
     except UnreadableModelError:
         logger.exception("Predicting %s failed", ticker)
-        return {"status": "untrained", "unreadable": True}
+        return {"status": "untrained", "unreadable": True, **running}
 
     if payload is None:
         # The model was missing or could not be used
-        return {"status": "untrained"}
+        return {"status": "untrained", **running}
 
-    return payload
+    return {**payload, **running}
 
 
 @app.post("/train")

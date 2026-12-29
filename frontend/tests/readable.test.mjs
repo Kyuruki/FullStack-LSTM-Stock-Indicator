@@ -1005,6 +1005,51 @@ describe('dashboard', { concurrency: 4 }, () => {
     }
   })
 
+  for (const width of [390, 1280]) {
+    test(`a retrain is followed beside the earlier results after a reload and in a second tab at ${width}px`, async (t) => {
+      const app = await open(t, width)
+      await SCREENS.results(app)
+      await app.press('Retrain')
+      await app.shows('400 / 1000')
+      const tab = await open(t, width, 'dark', null, app)
+      await app.evaluate(`void (window.old = true)`)
+      await app.page('Page.reload')
+      await app.waitFor(`!window.old && !!document.querySelector('main input')`, 'the page did not reload')
+      for (const page of [app, tab]) {
+        await page.evaluate(`{
+          window.heard = []
+          for (const el of document.querySelectorAll('main [role=status], main [role=alert]')) new MutationObserver(() => {
+            if (el.textContent) window.heard.push(el.textContent)
+          }).observe(el, { childList: true, subtree: true, characterData: true })
+        }`)
+        await page.backend({ predict: { ...PREDICTION, training_progress: 30 }, trainedElsewhere: true })
+        await page.press('AAPL')
+        await page.shows('300 / 1000')
+        await page.shows('7-Day Forecast')
+        await page.shows('A new training is still running')
+        await page.shows('400 / 1000')
+        const READY = 'The forecast for AAPL is ready.'
+        assert.deepEqual((await page.evaluate('window.heard.splice(0)')).sort(), [
+          READY, 'These are the earlier results. A new training is still running.',
+        ])
+        // It says that it is busy, and pressing it sends nothing
+        assert.deepEqual(await page.evaluate(`(() => {
+          const b = ${mainButton('Retrain')}
+          b.click()
+          return [getComputedStyle(b).opacity < 0.6, b.ariaDisabled]
+        })()`), [true, 'true'])
+        assert.equal(await page.evaluate(`document.documentElement.scrollWidth`), width)
+        await page.backend({ status: 'complete', predict: PREDICTION })
+        await page.waitFor(`!document.querySelector('main').innerText.toLowerCase().includes('epochs')`, 'the training did not end')
+        await page.shows('7-Day Forecast')
+        assert.equal(await page.evaluate(`document.querySelector('main').innerText.includes('earlier results')`), false)
+        assert.notEqual(await page.evaluate(`${mainButton('Retrain')}.ariaDisabled`), 'true')
+        assert.deepEqual(await page.evaluate('window.heard.splice(0)'), [READY])
+        assert.deepEqual(await page.evaluate(`window.requests`), ['/predict AAPL', '/predict AAPL'])
+      }
+    })
+  }
+
   test('results of a training that just ended in another tab are shown as loading', async (t) => {
     const app = await open(t, 390)
     await app.backend({ predict: { status: 'untrained' }, status: 'complete', trainedElsewhere: true })

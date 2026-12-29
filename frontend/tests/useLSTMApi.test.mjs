@@ -939,6 +939,20 @@ for (const [name, finish, apiError] of [
   })
 }
 
+for (const unreadable of [false, true]) {
+  test(`a first training is shown at once when the reply without a model tells of it${unreadable ? ', beside a model that cannot be read' : ''}`, async () => {
+    api.loadTicker('A')
+    await reply('/predict?ticker=A', { status: 'untrained', unreadable, training_progress: 30 })
+    assert.deepEqual(screen(), A_TRAINING)
+    assert.equal(values[2], 30)
+    assert.deepEqual(requests, []) // no other answer is needed for that
+    await pollAll({ A: { status: 'complete' } })
+    await reply('/predict?ticker=A', scores('A'))
+    assert.deepEqual(screen(), A_SHOWN)
+    assertQuiet()
+  })
+}
+
 test('a model that cannot be read is told apart, for its own ticker only', async () => {
   const unreadable = () => values[5]
   api.loadTicker('A')
@@ -1068,6 +1082,88 @@ for (const [what, act, left] of [
     assert.deepEqual(requests.map((r) => r.path), left)
   })
 }
+
+// ── A new training of a ticker that has a model ──────────────────────────────
+
+const retraining = () => values[6]
+/** Open A, which has a model, while another tab or this page before a reload trains it again. */
+async function joinRetraining(progress = 30) {
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { ...scores('A', 7), training_progress: progress })
+}
+
+test('a retrain that this page did not start is shown beside the earlier results and followed to the new ones', async () => {
+  await joinRetraining()
+  assert.deepEqual(screen(), A_SHOWN)
+  assert.equal(values[0].test_rmse, 7)
+  assert.equal(retraining(), true)
+  assert.equal(values[2], 30)
+  await pollAll({ A: running(40) })
+  assert.equal(values[2], 40)
+  await pollAll({ A: { status: 'complete' } })
+  assert.equal(retraining(), false)
+  await reply('/predict?ticker=A', scores('A', 8))
+  assert.deepEqual(screen(), A_SHOWN)
+  assert.equal(values[0].test_rmse, 8)
+  assert.equal(retraining(), false)
+  assert.equal(fetch.mock.calls.some(({ arguments: [url] }) => url.includes('/train')), false)
+  assertQuiet()
+})
+
+for (const [name, finish, apiError] of [
+  ['fails', () => poll('A', { status: 'error', error_message: 'boom' }), 'Training failed: boom'],
+  ['is interrupted', () => poll('A', { status: 'idle' }), 'Training was interrupted. The backend may have restarted.'],
+  ['loses its connection', async () => { for (let i = 0; i < 3; i++) await failPoll('A') }, LOST.apiError],
+]) {
+  test(`a retrain that this page did not start and that ${name} says so beside the earlier results`, async () => {
+    await joinRetraining()
+    await finish()
+    assert.deepEqual(screen(), { ...A_SHOWN, apiError })
+    assert.equal(values[0].test_rmse, 7)
+    assert.equal(retraining(), false)
+    assertQuiet()
+  })
+}
+
+test('going back to a ticker during its retrain shows its progress, and only there', async () => {
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', scores('A', 7))
+  await startTraining('A')
+  await poll('A', running(50))
+  assert.equal(retraining(), false) // the page shows nothing but the training
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  assert.equal(retraining(), false)
+  await poll('A', running(60))
+  assert.equal(values[2], 0)
+  await joinRetraining(55)
+  assert.deepEqual(screen(), A_SHOWN)
+  assert.equal(retraining(), true)
+  assert.equal(values[2], 60) // what this page heard last
+  await pollAll({ A: running(70) }) // one poll at a time
+  assert.equal(values[2], 70)
+  api.loadTicker('B')
+  assert.equal(retraining(), false)
+})
+
+test('a retrain found running again after its connection was lost is followed without the old message', async () => {
+  await startTraining('A')
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', scores('B'))
+  for (let i = 0; i < 3; i++) await failPoll('A')
+  await joinRetraining()
+  assert.deepEqual(screen(), A_SHOWN)
+  assert.equal(retraining(), true)
+})
+
+test('training a ticker whose retrain is shown beside its results shows only the training', async () => {
+  await joinRetraining()
+  await startTraining('A')
+  assert.deepEqual(screen(), A_TRAINING)
+  assert.equal(retraining(), false)
+  await pollAll({ A: running(40) })
+  assert.equal(values[2], 40)
+})
 
 // ── A backend that never answers ─────────────────────────────────────────────
 

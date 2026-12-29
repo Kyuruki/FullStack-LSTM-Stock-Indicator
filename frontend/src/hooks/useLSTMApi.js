@@ -60,14 +60,15 @@ async function askStatus(ticker, isWanted, onAsk = () => {}) {
  *   data         — full /predict payload or null. With status "error", the results from
  *                  before a training that failed
  *   status       — "idle" | "loading" | "untrained" | "training" | "complete" | "error"
- *   progress     — int 0–100
+ *   progress     — int 0–100, with status "training" or if retraining
  *   apiError     — string or null. With status "loading", "untrained" or "complete", what went
  *                  wrong with a training that was still running when this ticker was loaded again,
  *                  or that ended while another ticker was shown
  *   currentTicker — string or null (last ticker passed to loadTicker)
  *   unreadable   — with status "untrained", true if there is a saved model that cannot be read
+ *   retraining   — with status "complete", true while a new training of this ticker runs
  *   loadTicker   — async (ticker) => bool (false = network or server error, or invalid ticker)
- *                  Also follows a first training that another tab, or this page before a reload, started
+ *                  Also follows a training that another tab, or this page before a reload, started
  *   trainTicker  — async (ticker) => true if the backend is known to have started the training
  */
 export function useLSTMApi() {
@@ -77,6 +78,7 @@ export function useLSTMApi() {
   const [apiError,     setApiError]     = useState(null)
   const [currentTicker, setCurrentTicker] = useState(null)
   const [unreadable,   setUnreadable]   = useState(false)
+  const [retraining,   setRetraining]   = useState(false)
 
   // Newest load or train request, and the newest training of each ticker until it ends.
   // Replies can arrive out of order, so only these may change what is shown for the
@@ -115,6 +117,7 @@ export function useLSTMApi() {
     }
     // The ticker was loaded again since: leave what that load shows, or is about to show
     if (latestRef.current !== request) {
+      setRetraining(false)
       setApiError(besideLoad)
       // If that load fails, its own message takes the place of this one
       if (latestRef.current.loading) missedRef.current.set(ticker, besideLoad)
@@ -151,7 +154,7 @@ export function useLSTMApi() {
           healthyPoll = poll
           failedPolls = failedPolls.filter((failed) => failed > poll)
           request.progress = json.progress ?? 0
-          if (latestRef.current === request) setProgress(request.progress)
+          if (latestRef.current === request || latestRef.current.retraining === request) setProgress(request.progress)
         } else if (json.status === 'complete') {
           stopFollowing(ticker)
           finishedRef.current.add(ticker)
@@ -211,6 +214,7 @@ export function useLSTMApi() {
     // Asking again about a model that cannot be read leaves that message, or it would be read out twice
     if (!stillUnreadable) setStatus('loading')
     setProgress(0)
+    setRetraining(false)
     setCurrentTicker(ticker)
     const showFailure = (message) => {
       request.loading = false
@@ -241,7 +245,14 @@ export function useLSTMApi() {
       finishedRef.current.delete(ticker)
       missedRef.current.delete(ticker)
       request.loading = false
-      const training = trainingsRef.current.get(ticker)
+      let training = trainingsRef.current.get(ticker)
+      if (!training && typeof json.training_progress === 'number') {
+        // Started by another tab, or by this page before a reload
+        training = { ticker, progress: json.training_progress }
+        trainingsRef.current.set(ticker, training)
+        setApiError(null)
+        followTraining(training)
+      }
       if (json.status === 'untrained' && training) {
         // Its first training is still running, so go back to showing that
         latestRef.current = training
@@ -256,6 +267,11 @@ export function useLSTMApi() {
         loadedRef.current = { ticker, data: json }
         setData(json)
         setStatus('complete')
+        if (training) {
+          request.retraining = training
+          setProgress(training.progress)
+          setRetraining(true)
+        }
       }
       return true
     } catch {
@@ -286,6 +302,7 @@ export function useLSTMApi() {
       setData(null)
       setStatus('training')
       setProgress(0)
+      setRetraining(false)
       setCurrentTicker(ticker)
 
       const signal = timeLimit(REPLY_LIMIT)
@@ -349,6 +366,7 @@ export function useLSTMApi() {
     apiError,
     currentTicker,
     unreadable,
+    retraining,
     loadTicker,
     trainTicker,
   }

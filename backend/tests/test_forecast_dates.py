@@ -25,7 +25,7 @@ STOCK_CASES = {
     "month_end": ("2024-04-30", [
         "2024-05-01", "2024-05-02", "2024-05-03", "2024-05-06", "2024-05-07",
         "2024-05-08", "2024-05-09"]),
-    # 2025-01-01 is an exchange holiday; holidays are knowingly not skipped.
+    # 2025-01-01 is a holiday in New York, but no ticker says that these are prices from there.
     "year_end": ("2024-12-30", [
         "2024-12-31", "2025-01-01", "2025-01-02", "2025-01-03", "2025-01-06",
         "2025-01-07", "2025-01-08"]),
@@ -86,9 +86,82 @@ def test_market_that_changed_its_trading_week_follows_the_new_one():
     assert next_session_dates(history, 2) == ["2026-06-08", "2026-06-09"]
 
 
+# The closures of the New York exchanges as the NYSE published them, half days left out.
+# 2022 and 2028 have no New Year's Day, as it falls on a Saturday.
+NEW_YORK_CLOSURES = {
+    2020: "01-01 01-20 02-17 04-10 05-25 07-03 09-07 11-26 12-25",
+    2021: "01-01 01-18 02-15 04-02 05-31 07-05 09-06 11-25 12-24",
+    2022: "01-17 02-21 04-15 05-30 06-20 07-04 09-05 11-24 12-26",
+    2023: "01-02 01-16 02-20 04-07 05-29 06-19 07-04 09-04 11-23 12-25",
+    2024: "01-01 01-15 02-19 03-29 05-27 06-19 07-04 09-02 11-28 12-25",
+    2025: "01-01 01-20 02-17 04-18 05-26 06-19 07-04 09-01 11-27 12-25",
+    2026: "01-01 01-19 02-16 04-03 05-25 06-19 07-03 09-07 11-26 12-25",
+    2027: "01-01 01-18 02-15 03-26 05-31 06-18 07-05 09-06 11-25 12-24",
+    2028: "01-17 02-21 04-14 05-29 06-19 07-04 09-04 11-23 12-25",
+}
+
+
+def _new_york_sessions(last, n):
+    """The n session dates ending on `last`, without the published closures."""
+    closed = [f"{year}-{day}" for year, days in NEW_YORK_CLOSURES.items() for day in days.split()]
+    return np.busday_offset(last, np.arange(1 - n, 1), holidays=closed).astype(str).tolist()
+
+
+@pytest.mark.parametrize("year", list(NEW_YORK_CLOSURES))
+def test_new_york_closures_are_the_published_ones(year):
+    from forecast_dates import next_session_dates
+    weekdays = np.arange(f"{year}-01-01", f"{year + 1}-01-01", dtype="datetime64[D]")
+    weekdays = weekdays[np.is_busday(weekdays)].astype(str).tolist()
+    last_year = np.busday_offset(f"{year}-01-01", -1, roll="forward").astype(str)
+    sessions = next_session_dates([last_year], len(weekdays), "SYNTH")
+    closed = [day[5:] for day in weekdays if day not in sessions]
+    assert " ".join(closed) == NEW_YORK_CLOSURES[year]
+
+
+@pytest.mark.parametrize("ticker", ["SYNTH", "BRK-B", "^GSPC"])
+@pytest.mark.parametrize("last, expected", [
+    ("2025-11-26", ["2025-11-28", "2025-12-01"]),  # Thanksgiving; the half day after it is open
+    ("2025-12-24", ["2025-12-26", "2025-12-29"]),  # Christmas
+    ("2026-07-02", ["2026-07-06", "2026-07-07"]),  # Independence Day on a Saturday
+    ("2027-12-30", ["2027-12-31", "2028-01-03"]),  # New Year's Day on a Saturday
+])
+def test_new_york_holidays_are_not_forecast(ticker, last, expected):
+    from forecast_dates import next_session_dates
+    assert next_session_dates(_new_york_sessions(last, 300), 2, ticker) == expected
+
+
+@pytest.mark.parametrize("ticker", ["0700.HK", "SAP.DE", "DX-Y.NYB", "EURUSD=X", "GC=F"])
+def test_tickers_of_other_markets_keep_new_york_holidays(ticker):
+    """Even where the history has no prices on those days."""
+    from forecast_dates import next_session_dates
+    history = _new_york_sessions("2025-11-26", 300)
+    assert next_session_dates(history, 2, ticker) == ["2025-11-27", "2025-11-28"]
+
+
+def test_crypto_is_forecast_on_new_york_holidays():
+    from forecast_dates import next_session_dates
+    history = _sessions("2025-12-24", 300, DAILY)
+    assert next_session_dates(history, 2, "BTC-USD") == ["2025-12-25", "2025-12-26"]
+
+
+def test_prices_on_a_new_york_holiday_show_that_a_ticker_trades_elsewhere():
+    """Such as ^FTSE, which has no dot. London closes on some of the days, but not on this one."""
+    from forecast_dates import next_session_dates
+    history = _new_york_sessions("2025-11-26", 300)
+    history = sorted(history + ["2025-07-04"])
+    assert next_session_dates(history, 2, "^FTSE") == ["2025-11-27", "2025-11-28"]
+
+
+def test_prices_from_before_juneteenth_was_a_holiday_do_not_count_against_it():
+    from forecast_dates import next_session_dates
+    history = _new_york_sessions("2022-06-17", 600)
+    assert "2021-06-18" in history
+    assert next_session_dates(history, 2, "SYNTH") == ["2022-06-21", "2022-06-22"]
+
+
 # ── run_predict (synthetic prices, fake model, no download) ──────────────────
 
-def _predict(dates):
+def _predict(dates, ticker="SYNTH"):
     """Run run_predict on made-up prices, checking the model gets the last one."""
     import pipeline
     import torch
@@ -125,7 +198,7 @@ def _predict(dates):
         PredictionModel=FakeModel,
         forecast_from_window=fake_forecast,
     ):
-        result = pipeline.run_predict("SYNTH")
+        result = pipeline.run_predict(ticker)
 
     assert len(windows) == 1
     last_fed = scaler.inverse_transform(np.array([[windows[0][-1]]]))[0, 0]
@@ -155,6 +228,18 @@ def test_predict_keeps_daily_dates_for_weekend_trading():
     assert result["forecast_dates"] == [
         "2024-03-09", "2024-03-10", "2024-03-11", "2024-03-12", "2024-03-13",
         "2024-03-14", "2024-03-15"]
+
+
+def test_predict_skips_new_york_holidays():
+    result = _predict(_new_york_sessions("2025-12-23", 130))
+    assert result["forecast_dates"] == [
+        "2025-12-24", "2025-12-26", "2025-12-29", "2025-12-30", "2025-12-31",
+        "2026-01-02", "2026-01-05"]
+
+
+def test_predict_keeps_new_york_holidays_for_other_exchanges():
+    result = _predict(_new_york_sessions("2025-12-23", 130), "SYNTH.L")
+    assert result["forecast_dates"][:2] == ["2025-12-24", "2025-12-25"]
 
 
 def test_predict_returns_last_known_close_between_actuals_and_forecast():

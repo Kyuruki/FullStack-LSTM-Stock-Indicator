@@ -360,7 +360,7 @@ def run_predict(ticker: str) -> dict | None:
         forecast = forecast_from_window(model, scaler, window, days=7, device=device)
 
         # Continue from the last price in the window; test_dates ends one row earlier
-        forecast_dates = next_session_dates(dates, len(forecast))
+        forecast_dates = next_session_dates(dates, len(forecast), ticker)
 
         return {
             "ticker": ticker,

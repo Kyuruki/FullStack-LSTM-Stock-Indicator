@@ -393,6 +393,75 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.equal(await announced(), 'Training failed')
   })
 
+  test('what happens after a press is announced once, without the numbers, and the focus stays', async (t) => {
+    const app = await open(t, 390)
+    await app.page('Emulation.setFocusEmulationEnabled', { enabled: true })
+    // Every text that arrives in a status or alert that is already on the page
+    await app.evaluate(`{
+      window.heard = []
+      const live = [...document.querySelectorAll('main [role=status], main [role=alert]')]
+      window.present = () => live.length > 1 && live.every((el) => el.isConnected)
+        && document.querySelectorAll('main [role=status], main [role=alert]').length === live.length
+      for (const el of live) new MutationObserver(() => {
+        if (el.textContent) window.heard.push(el.textContent)
+      }).observe(el, { childList: true, subtree: true, characterData: true })
+    }`)
+    const hears = async (texts, after) => {
+      await new Promise((r) => setTimeout(r, 200))
+      assert.deepEqual(await app.evaluate('window.heard.splice(0)'), texts, after)
+      assert.equal(await app.evaluate('window.present()'), true, 'the statuses should stay on the page')
+      assert.equal(await app.evaluate(FOCUSED), 'Ticker', 'the focus moved')
+    }
+    const TRAINING = 'The model for AAPL is training.'
+    const READY = 'The forecast for AAPL is ready.'
+    await app.type('aapl')
+
+    await app.backend({ predict: { status: 'untrained' } })
+    await app.press('Load')
+    await app.shows('No model found')
+    await hears(['No model found for this ticker'], 'without a model')
+
+    await app.backend({ predict: { status: 'untrained', unreadable: true } })
+    await app.press('Load')
+    await app.shows('could not be read')
+    await hears(['The saved model for AAPL could not be read'], 'with a model that cannot be read')
+    // Its training ended earlier, so the page looks for the results once more by itself
+    await app.backend({ status: 'complete', trainedElsewhere: true })
+    await app.press('Load')
+    await app.shows('could not be read')
+    await hears(['The saved model for AAPL could not be read'], 'when it looks for the results again')
+    await app.backend({ status: 'training', trainedElsewhere: false })
+    await app.type('tsla')
+    await app.shows('will train TSLA')
+    await app.type('aapl')
+    await app.shows('to replace it')
+    await hears([], 'while typing')
+
+    await app.press('Train Model')
+    await app.shows('400 / 1000')
+    await app.evaluate(`window.fetch = ((ask) => async (address) => (address.includes('/status')
+      ? new Response(JSON.stringify({ status: window.backend.status, progress: 60 })) : ask(address)))(window.fetch)`)
+    await app.shows('600 / 1000')
+    await hears([TRAINING], 'during the training')
+    await app.backend({ status: 'complete', predict: PREDICTION })
+    await app.shows('7-Day Forecast')
+    await hears([READY], 'after the training')
+
+    await app.backend({ status: 'training' })
+    await app.press('Retrain')
+    await app.shows('600 / 1000')
+    await app.backend({ status: 'error' })
+    await app.shows('Training failed')
+    const heard = await app.evaluate('window.heard.splice(0)')
+    assert.deepEqual(heard.sort(), [
+      TRAINING, 'These are the earlier results. The last training did not deliver new ones.', 'Training failed',
+    ].sort())
+
+    await app.press('Load')
+    await app.shows('LSTM model RMSE')
+    await hears([READY], 'loaded again')
+  })
+
   for (const width of [320, 390, 1280]) {
     test(`an error is as large as the notes and fits the page at ${width}px`, async (t) => {
       const app = await open(t, width)
@@ -936,6 +1005,22 @@ describe('dashboard', { concurrency: 4 }, () => {
     }
   })
 
+  test('results of a training that just ended in another tab are shown as loading', async (t) => {
+    const app = await open(t, 390)
+    await app.backend({ predict: { status: 'untrained' }, status: 'complete', trainedElsewhere: true })
+    await app.evaluate(`window.fetch = ((ask) => (address) => {
+      if (address.includes('/status')) Object.assign(window.backend, { hold: true, predict: ${JSON.stringify(PREDICTION)} })
+      return ask(address)
+    })(window.fetch)`)
+    await app.press('AAPL')
+    await app.waitFor('window.requests.length === 2', 'the page did not ask for the results again')
+    await new Promise((r) => setTimeout(r, 200))
+    assert.equal(await app.evaluate(`document.querySelector('main').innerText.includes('No model found')`), false)
+    assert.equal(await app.evaluate(`${mainButton('Train Model')}.getAttribute('aria-disabled')`), 'true')
+    await app.backend({ hold: false })
+    await app.shows('7-Day Forecast')
+  })
+
   // Presses or taps twice where the button is now. The browser counts the clicks of a double one.
   const twice = async (app, name, how, gap, counts = [1, 2]) => {
     const [x, y] = await app.evaluate(`(() => {
@@ -1095,14 +1180,18 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.deepEqual(await native(), ['light', 'light'])
   })
 
-  // Touches the page like a finger: down at x, y, then up after moving by `dy` and `dx`
+  // Touches the page like a finger: down at x, y, then up after moving by `dy` and `dx`. The first moves
+  // don't wait for the page, or on a busy computer a chart would see a long press instead of a swipe.
+  // The later ones do, or Chrome never takes the touch over, not even when a chart lets it.
   const finger = async ({ page }, x, y, dy = 0, dx = 0) => {
     await page('Emulation.setTouchEmulationEnabled', { enabled: true })
-    await page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    const touch = (type, touchPoints) => page('Input.dispatchTouchEvent', { type, touchPoints })
+    const sent = [touch('touchStart', [{ x, y }])]
     for (let i = 1; (dy || dx) && i <= 10; i++) {
-      await page('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / 10, y: y + dy * i / 10 }] })
+      sent.push(touch('touchMove', [{ x: x + dx * i / 10, y: y + dy * i / 10 }]))
+      if (i >= 2) await Promise.all(sent)
     }
-    await page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await Promise.all([...sent, touch('touchEnd', [])])
   }
 
   for (const [width, height] of [[320, 568], [390, 844]]) {

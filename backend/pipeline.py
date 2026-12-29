@@ -63,11 +63,11 @@ def scaler_path(ticker: str) -> str:
 
 
 def is_trained(ticker: str) -> bool:
-    """Return True iff a saved model, or both older-format files, exist."""
-    return os.path.exists(model_path(ticker)) or (
-        os.path.exists(weights_path(ticker))
-        and os.path.exists(scaler_path(ticker))
-    )
+    """Return True iff a saved model exists, even one that can't be read.
+
+    Older-format weights count without their scaler: they were trained too.
+    """
+    return os.path.exists(model_path(ticker)) or os.path.exists(weights_path(ticker))
 
 
 def save_model(ticker: str, model: nn.Module, scaler: StandardScaler, train_end: str) -> None:
@@ -90,6 +90,10 @@ def save_model(ticker: str, model: nn.Module, scaler: StandardScaler, train_end:
     except BaseException:
         os.unlink(tmp_path)
         raise
+
+
+class UnreadableModelError(Exception):
+    """A saved model exists but can't be loaded. Training again replaces it."""
 
 
 def load_model(ticker: str) -> tuple[dict, StandardScaler, str | None]:
@@ -269,12 +273,17 @@ def run_training(ticker: str, progress_callback=None) -> dict:
 def run_predict(ticker: str) -> dict | None:
     """Load cached weights and run inference + 7-session forecast.
 
-    Returns None if weights are missing/corrupt (treat as untrained).
+    Returns None if there is no model, or it can't be used (treat as untrained).
+    Raises UnreadableModelError if there is one but it can't be loaded.
     Raises PriceDataError if ticker data cannot be downloaded (invalid ticker)
     or is too short.
     """
     if not is_trained(ticker):
         return None
+
+    if (os.path.exists(weights_path(ticker)) and not os.path.exists(scaler_path(ticker))
+            and not os.path.exists(model_path(ticker))):
+        raise UnreadableModelError(f"the older model of {ticker} has no scaler file")
 
     # Outside the try: a failure here says nothing about the saved model
     prices, dates = download_prices(ticker)
@@ -286,11 +295,15 @@ def run_predict(ticker: str) -> dict | None:
                 f"since {DATA_START}, and at least {MIN_TRAINING_PRICES} are needed. "
                 "Try again later in case Yahoo Finance sent only some of them.")
 
-        weights, scaler, saved_train_end = load_model(ticker)
+        try:
+            weights, scaler, saved_train_end = load_model(ticker)
+            model = PredictionModel(1, HIDDEN_DIM, NUM_LAYERS, 1).to(device)
+            model.load_state_dict(weights)
+        except PermissionError:
+            raise  # perhaps only in use, so it says nothing about the saved model
+        except Exception as exc:
+            raise UnreadableModelError(f"the saved model of {ticker} can't be loaded") from exc
         legacy = saved_train_end is None
-
-        model = PredictionModel(1, HIDDEN_DIM, NUM_LAYERS, 1).to(device)
-        model.load_state_dict(weights)
         model.eval()
 
         seqs = build_sequences(prices, scaler)
@@ -372,11 +385,11 @@ def run_predict(ticker: str) -> dict | None:
             "forecast": forecast,
         }
 
-    except PriceDataError:
-        # No or too few prices — let caller handle as HTTP 400
+    except (PriceDataError, UnreadableModelError, PermissionError):
+        # No or too few prices, or a damaged or busy model — let caller tell the person
         raise
     except Exception as exc:
-        # Corrupt or missing weights at inference time → treat as untrained
+        # The model loaded but can't be used → treat as untrained
         import warnings
         warnings.warn(f"run_predict({ticker}): treating as untrained due to error: {exc}")
         return None

@@ -939,6 +939,28 @@ for (const [name, finish, apiError] of [
   })
 }
 
+test('a model that cannot be read is told apart, for its own ticker only', async () => {
+  const unreadable = () => values[5]
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained', unreadable: true })
+  assert.deepEqual(screen(), UNTRAINED)
+  assert.equal(unreadable(), true)
+  await reply('/status?ticker=A', { status: 'idle', progress: 0 })
+  api.loadTicker('B')
+  await reply('/predict?ticker=B', { status: 'untrained' })
+  assert.equal(unreadable(), false)
+})
+
+test('training again after a model could not be read ends with its results', async () => {
+  api.loadTicker('A')
+  await reply('/predict?ticker=A', { status: 'untrained', unreadable: true })
+  await startTraining('A')
+  assert.deepEqual(screen(), A_TRAINING)
+  await poll('A', { status: 'complete' })
+  await reply('/predict?ticker=A', scores('A'))
+  assert.deepEqual(screen(), A_SHOWN)
+})
+
 test('a ticker without a model says so before its training status is known, and asks once', async () => {
   await openUntrained()
   assert.deepEqual(screen(), UNTRAINED)

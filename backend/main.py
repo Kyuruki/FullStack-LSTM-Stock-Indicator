@@ -10,7 +10,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from pipeline import PriceDataError, is_trained, run_predict, run_training
+from pipeline import (
+    PriceDataError, UnreadableModelError, is_trained, run_predict, run_training)
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +97,10 @@ def _set_state(ticker: str, **kwargs) -> None:
 
 @app.get("/predict")
 def predict(ticker: str):
-    """Return cached predictions or {status: untrained}."""
+    """Return cached predictions or {status: untrained}.
+
+    The latter has unreadable: true if there is a saved model that can't be loaded.
+    """
     ticker = _normalize_ticker(ticker)
     if not is_trained(ticker):
         return {"status": "untrained"}
@@ -106,9 +110,12 @@ def predict(ticker: str):
     except ValueError as exc:
         # yfinance returned no data (invalid ticker, or Yahoo not reachable) or too little
         raise HTTPException(status_code=400, detail=str(exc))
+    except UnreadableModelError:
+        logger.exception("Predicting %s failed", ticker)
+        return {"status": "untrained", "unreadable": True}
 
     if payload is None:
-        # Weights were corrupt or missing at inference time
+        # The model was missing or could not be used
         return {"status": "untrained"}
 
     return payload

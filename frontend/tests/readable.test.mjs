@@ -358,6 +358,17 @@ describe('dashboard', { concurrency: 4 }, () => {
     })
   }
 
+  test('with another ticker typed, training is not said to replace the model that cannot be read', async (t) => {
+    const app = await open(t, 390)
+    await app.backend({ predict: { status: 'untrained', unreadable: true } })
+    await app.press('AAPL')
+    await app.shows('The saved model for AAPL could not be read — Train Model to replace it.')
+    await app.type('tsla')
+    await app.shows('will train TSLA')
+    await app.shows('The saved model for AAPL could not be read.')
+    assert.doesNotMatch(await app.evaluate(`document.querySelector('main').innerText`), /to replace it/)
+  })
+
   test('the ticker box has a name and errors are announced', async (t) => {
     const app = await open(t, 390)
     const find = async (role) => {

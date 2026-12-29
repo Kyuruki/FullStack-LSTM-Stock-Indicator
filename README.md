@@ -83,7 +83,7 @@ The app will be available at `http://localhost:5173`.
 
 | Method | Endpoint              | Description                              |
 |--------|-----------------------|------------------------------------------|
-| GET    | `/predict?ticker=AAPL` | Returns cached predictions or `{status: "untrained"}` |
+| GET    | `/predict?ticker=AAPL` | Returns cached predictions or `{status: "untrained"}`, with `unreadable: true` if a saved model can't be loaded |
 | POST   | `/train?ticker=AAPL`   | Starts background model training         |
 | GET    | `/status?ticker=AAPL`  | Returns training progress and RMSE       |
 

@@ -1180,14 +1180,16 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.deepEqual(await native(), ['light', 'light'])
   })
 
-  // Touches the page like a finger: down at x, y, then up after moving by `dy` and `dx`
+  // Touches the page like a finger: down at x, y, then up after moving by `dy` and `dx`. Nothing waits
+  // for the page in between, or on a busy computer a chart would see a long press instead of a swipe.
   const finger = async ({ page }, x, y, dy = 0, dx = 0) => {
     await page('Emulation.setTouchEmulationEnabled', { enabled: true })
-    await page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    const touch = (type, touchPoints) => page('Input.dispatchTouchEvent', { type, touchPoints })
+    const sent = [touch('touchStart', [{ x, y }])]
     for (let i = 1; (dy || dx) && i <= 10; i++) {
-      await page('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / 10, y: y + dy * i / 10 }] })
+      sent.push(touch('touchMove', [{ x: x + dx * i / 10, y: y + dy * i / 10 }]))
     }
-    await page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await Promise.all([...sent, touch('touchEnd', [])])
   }
 
   for (const [width, height] of [[320, 568], [390, 844]]) {

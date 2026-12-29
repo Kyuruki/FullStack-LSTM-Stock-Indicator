@@ -1180,14 +1180,16 @@ describe('dashboard', { concurrency: 4 }, () => {
     assert.deepEqual(await native(), ['light', 'light'])
   })
 
-  // Touches the page like a finger: down at x, y, then up after moving by `dy` and `dx`. Nothing waits
-  // for the page in between, or on a busy computer a chart would see a long press instead of a swipe.
+  // Touches the page like a finger: down at x, y, then up after moving by `dy` and `dx`. The first moves
+  // don't wait for the page, or on a busy computer a chart would see a long press instead of a swipe.
+  // The later ones do, or Chrome never takes the touch over, not even when a chart lets it.
   const finger = async ({ page }, x, y, dy = 0, dx = 0) => {
     await page('Emulation.setTouchEmulationEnabled', { enabled: true })
     const touch = (type, touchPoints) => page('Input.dispatchTouchEvent', { type, touchPoints })
     const sent = [touch('touchStart', [{ x, y }])]
     for (let i = 1; (dy || dx) && i <= 10; i++) {
       sent.push(touch('touchMove', [{ x: x + dx * i / 10, y: y + dy * i / 10 }]))
+      if (i >= 2) await Promise.all(sent)
     }
     await Promise.all([...sent, touch('touchEnd', [])])
   }

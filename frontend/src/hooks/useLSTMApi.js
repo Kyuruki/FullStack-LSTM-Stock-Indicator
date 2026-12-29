@@ -70,6 +70,7 @@ async function askStatus(ticker, isWanted, onAsk = () => {}) {
  *   loadTicker   — async (ticker) => bool (false = network or server error, or invalid ticker)
  *                  Also follows a training that another tab, or this page before a reload, started
  *   trainTicker  — async (ticker) => true if the backend is known to have started the training
+ *   isTraining   — (ticker) => true while this page follows a training of it, whatever it shows
  */
 export function useLSTMApi() {
   const [data,         setData]         = useState(null)
@@ -369,5 +370,6 @@ export function useLSTMApi() {
     retraining,
     loadTicker,
     trainTicker,
+    isTraining: (ticker) => trainingsRef.current.has(ticker),
   }
 }

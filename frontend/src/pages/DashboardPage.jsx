@@ -16,10 +16,10 @@ import { priceDecimals } from '../utils/priceDecimals'
 export default function DashboardPage() {
   const {
     data, status, progress, apiError,
-    currentTicker, unreadable, retraining, loadTicker, trainTicker,
+    currentTicker, unreadable, retraining, loadTicker, trainTicker, isTraining,
   } = useLSTMApi()
 
-  const { items, addRecent, pin, unpin, remove } = useWatchlist()
+  const { items, addRecent, pin, unpin, remove } = useWatchlist(isTraining)
 
   const handleLoad = useCallback(async (ticker) => {
     const ok = await loadTicker(ticker)
@@ -157,7 +157,7 @@ export default function DashboardPage() {
         {status === 'untrained' && (unreadable && trainsOther ? '.' : (
           <>
             {' '}— <strong>Train Model</strong> {unreadable ? 'to replace it' : 'to get started'}.
-            Training takes 1–3 minutes.
+            Training can take ten minutes or more, depending on the computer.
           </>
         ))}
       </p>
@@ -207,6 +207,7 @@ export default function DashboardPage() {
                   residuals={data.error}
                   lastKnownDate={data.last_known_date}
                   lastKnownClose={data.last_known_close}
+                  lastDayMayBeOpen={data.last_day_may_be_open}
                   forecastDates={data.forecast_dates}
                   forecast={data.forecast}
                 />
@@ -228,6 +229,7 @@ export default function DashboardPage() {
                 actual={data.actual}
                 lastKnownDate={data.last_known_date}
                 lastKnownClose={data.last_known_close}
+                lastDayMayBeOpen={data.last_day_may_be_open}
                 forecastDates={data.forecast_dates}
                 forecast={data.forecast}
                 decimals={decimals}

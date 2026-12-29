@@ -11,14 +11,18 @@ function clean(stored) {
   return { pinned, recents: tickers(stored.recents).filter((t) => !pinned.includes(t)) }
 }
 
-export function useWatchlist() {
+/** `isTraining` tells which tickers must stay listed, as nothing else on the page leads back to them. */
+export function useWatchlist(isTraining = () => false) {
   const [state, setState] = useLocalStorage('watchlist', DEFAULT, clean)
+
+  // The three newest, and older ones that are still training
+  const newest = (recents) => recents.filter((ticker, i) => i < 3 || isTraining(ticker))
 
   function addRecent(ticker) {
     setState((prev) => {
       if (prev.pinned.includes(ticker)) return prev
       const filtered = prev.recents.filter((t) => t !== ticker)
-      const recents = [ticker, ...filtered].slice(0, 3)
+      const recents = newest([ticker, ...filtered])
       return { ...prev, recents }
     })
   }
@@ -36,7 +40,7 @@ export function useWatchlist() {
   function unpin(ticker) {
     setState((prev) => {
       if (!prev.pinned.includes(ticker)) return prev // another tab unpinned or removed it already
-      const recents = [ticker, ...prev.recents].slice(0, 3)
+      const recents = newest([ticker, ...prev.recents])
       return {
         pinned:  prev.pinned.filter((t) => t !== ticker),
         recents,

@@ -83,7 +83,7 @@ The app will be available at `http://localhost:5173`.
 
 | Method | Endpoint              | Description                              |
 |--------|-----------------------|------------------------------------------|
-| GET    | `/predict?ticker=AAPL` | Returns cached predictions or `{status: "untrained"}`, with `unreadable: true` if a saved model can't be loaded. Either has `training_progress` while a training of the ticker runs |
+| GET    | `/predict?ticker=AAPL` | Returns cached predictions or `{status: "untrained"}`, with `unreadable: true` if a saved model can't be loaded. Either has `training_progress` while a training of the ticker runs. Predictions have `last_day_may_be_open`: whether the day of the last price may not be over |
 | POST   | `/train?ticker=AAPL`   | Starts background model training         |
 | GET    | `/status?ticker=AAPL`  | Returns training progress and RMSE       |
 
@@ -99,6 +99,7 @@ The app will be available at `http://localhost:5173`.
 - **Scaling**: fitted on training prices only
 - **Baseline**: predicts each close as the previous close. Model and baseline use the same held-out dates, original price units and RMSE
 - **Forecast**: 7-day autoregressive rollout from the last known window. For stocks, "7-day" means seven sessions from Monday to Friday, or on the days the ticker normally trades if those include weekends. The regular holidays of the New York exchanges are left out for tickers that trade there; other exchanges' holidays and one-off closures are not accounted for
+- **Last price**: while a market is open, Yahoo's newest daily price is the price so far. Training and the scores leave the newest price out, but the forecast starts from it, so the dashboard says when its day may not be over. That is decided by the date at the exchange. The table does not say when the market closes, so the note stays until midnight there, and crypto always has it
 - **Data source**: Yahoo Finance via `yfinance` (from 2020-01-01)
 
 Model weights and scalers are saved per-ticker under `backend/weights/` and reused on subsequent loads.

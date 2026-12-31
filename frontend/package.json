@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test tests/MetricsRow.test.mjs tests/useLSTMApi.test.mjs tests/lastKnownClose.test.mjs tests/DashboardPage.test.mjs tests/priceDecimals.test.mjs tests/trainTarget.test.mjs tests/TrainingStatus.test.mjs tests/demoApi.test.mjs tests/demoBuild.test.mjs"
+    "test": "node --test tests/MetricsRow.test.mjs tests/useLSTMApi.test.mjs tests/lastKnownClose.test.mjs tests/DashboardPage.test.mjs tests/priceDecimals.test.mjs tests/trainTarget.test.mjs tests/TrainingStatus.test.mjs tests/PriceChart.test.mjs tests/demoApi.test.mjs tests/demoBuild.test.mjs"
   },
   "dependencies": {
     "lightweight-charts": "^5.1.0",

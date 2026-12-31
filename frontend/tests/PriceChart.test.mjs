@@ -21,7 +21,7 @@ function mount(firstTheme) {
         chart.series.push(series)
         return series
       },
-      remove() {},
+      remove() { chart.removed = true },
     }
     charts.push(chart)
     return chart
@@ -32,7 +32,7 @@ function mount(firstTheme) {
       useEffect: (run, deps) => effects.push({ run, deps }),
     },
     'lightweight-charts': { createChart, ColorType: { Solid: 'solid' }, LineSeries: 'line' },
-    '../utils/animateChartData': { animateChartData: (series, data) => { series.data = data; return () => {} } },
+    '../utils/animateChartData': { animateChartData: (series, data) => { series.data = data; series.drawn = (series.drawn ?? 0) + 1; return () => {} } },
     '../utils/clearAxisLabels': { clearAxisLabels: () => () => [] },
     '../utils/chartView': { followWidth: () => () => {}, showWholeChart() {}, SWIPES: {} },
     '../utils/priceDecimals': { priceFormat: () => ({}) },
@@ -40,7 +40,7 @@ function mount(firstTheme) {
   }
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', 'h', code)(mod, mod.exports, (name) => modules[name], () => null)
-  const props = { dates: ['2026-01-02', '2026-01-05'], actual: [1, 2], predicted: [1.5, 2.5] }
+  let props = { dates: ['2026-01-02', '2026-01-05'], actual: [1, 2], predicted: [1.5, 2.5] }
   function render() {
     ref = 0
     effects = []
@@ -52,7 +52,13 @@ function mount(firstTheme) {
     })
   }
   render()
-  return { charts, setTheme(next) { theme = next; render() } }
+  return {
+    charts,
+    setTheme(next) { theme = next; render() },
+    setProps(next) { props = { ...props, ...next }; render() },
+    unmount() { before.forEach(({ stop }) => stop?.()) },
+    refs,
+  }
 }
 
 function contrast(a, b) {
@@ -92,6 +98,28 @@ test('the chart draws both price lines and a theme change does not rebuild it', 
   assert.equal(app.charts.length, 1)
   const [actual, predicted] = app.charts[0].series
   assert.deepEqual([actual.options.title, predicted.options.title], ['Actual', 'Predicted'])
+  assert.deepEqual([actual.drawn, predicted.drawn], [1, 1]) // not animated again
   assert.deepEqual(actual.data.map((p) => p.value), [1, 2])
   assert.deepEqual(predicted.data.map((p) => p.value), [1.5, 2.5])
+})
+
+test('new prices after a theme change keep the colors of that theme, and later changes reach the new chart', () => {
+  const app = mount('dark')
+  app.setTheme('light')
+  app.setProps({ actual: [3, 4] })
+  assert.equal(app.charts.length, 2)
+  assert.ok(app.charts[0].removed)
+  assertVisible(app.charts[1], 'light')
+  app.setTheme('dark')
+  assertVisible(app.charts[1], 'dark')
+  assertVisible(app.charts[0], 'light') // the removed chart is left alone
+})
+
+test('leaving the page removes the chart and lets go of it and its lines', () => {
+  const app = mount('dark')
+  const held = () => app.refs.some(({ current }) => current === app.charts[0] || current?.actual === app.charts[0].series[0])
+  assert.ok(held())
+  app.unmount()
+  assert.ok(app.charts[0].removed)
+  assert.ok(!held())
 })

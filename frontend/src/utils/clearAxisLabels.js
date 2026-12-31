@@ -26,6 +26,9 @@ export function clearAxisLabels(getSeries) {
 
     return prices.map((price) => {
       const y = toY(price)
+      if (y === null) {
+        return series[0].priceFormatter().format(price)
+      }
       return tags.some((tag) => Math.abs(tag - y) < CLEARANCE) ? '' : series[0].priceFormatter().format(price)
     })
   }

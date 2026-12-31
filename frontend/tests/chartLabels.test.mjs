@@ -506,3 +506,13 @@ test('no price is hidden while a price has no position on the axis', () => {
   }
   assert.deepEqual(clearAxisLabels(() => [series])([1, 2]), ['1.00', '2.00'])
 })
+
+test('no price is blanked when its own coordinate is null near a tag at y=0', () => {
+  const series = {
+    options: () => ({ lastValueVisible: true }),
+    lastValueData: () => ({ noData: false, price: 1 }),
+    priceToCoordinate: (price) => (price === 1 ? 5 : null),
+    priceFormatter: () => ({ format: (price) => price.toFixed(2) }),
+  }
+  assert.deepEqual(clearAxisLabels(() => [series])([1, 2]), ['', '2.00'])
+})

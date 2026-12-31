@@ -25,9 +25,10 @@ test('TrainingStatus shows epoch count and percentage', () => {
 
 test('TrainingStatus exposes progressbar ARIA attributes', () => {
   const html = renderToStaticMarkup(createElement(TrainingStatus, { progress: 42, visible: true }))
-  assert.match(html, /role="progressbar"/)
-  assert.match(html, /aria-valuemin="0"/)
-  assert.match(html, /aria-valuemax="100"/)
-  assert.match(html, /aria-valuenow="42"/)
-  assert.match(html, /aria-label="Training progress"/)
+  const tag = html.match(/<div[^>]*role="progressbar"[^>]*>/)?.[0]
+  assert.ok(tag, 'expected a div with role="progressbar"')
+  assert.match(tag, /\saria-valuemin="0"/)
+  assert.match(tag, /\saria-valuemax="100"/)
+  assert.match(tag, /\saria-valuenow="42"/)
+  assert.match(tag, /\saria-label="Training progress"/)
 })

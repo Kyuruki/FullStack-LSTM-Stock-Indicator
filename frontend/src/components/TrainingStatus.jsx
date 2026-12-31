@@ -24,6 +24,11 @@ export default function TrainingStatus({ progress, visible }) {
           height:     2,
           background: 'var(--border)',
         }}
+        role="progressbar"
+        aria-label="Training progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress}
       >
         <div
           style={{

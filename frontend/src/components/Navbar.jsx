@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
-export default function Navbar({ theme, toggleTheme }) {
+export default function Navbar({ theme, toggleTheme, banner = null }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef(null)
   const hamburgerRef = useRef(null)
@@ -214,6 +214,7 @@ export default function Navbar({ theme, toggleTheme }) {
           </button>
         </div>
       </div>
+      {banner}
     </header>
   )
 }

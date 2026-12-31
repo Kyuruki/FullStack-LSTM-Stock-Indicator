@@ -77,6 +77,10 @@ npm run dev
 
 The app will be available at `http://localhost:5173`.
 
+### Static Demo Build
+
+To build a static frontend demo with made-up sample data (`DEMO1`, `DEMO2`, `DEMO3`) and no backend required, run `VITE_DEMO=1 npm run build` from `frontend/` (PowerShell: `$env:VITE_DEMO='1'; npm run build`). Training and CSV export are disabled in the demo build.
+
 ---
 
 ## API Endpoints

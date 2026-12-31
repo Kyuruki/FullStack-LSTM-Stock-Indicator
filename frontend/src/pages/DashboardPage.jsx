@@ -12,6 +12,9 @@ import PriceChart from '../components/PriceChart'
 import ErrorChart from '../components/ErrorChart'
 import ForecastChart from '../components/ForecastChart'
 import { priceDecimals } from '../utils/priceDecimals'
+import { DEMO_SAMPLES, DEMO_TRAIN_DISABLED, DEMO_METRICS_NOTE } from '../demo/demoApi'
+
+const IS_DEMO = typeof __DEMO__ !== 'undefined' && __DEMO__
 
 export default function DashboardPage() {
   const {
@@ -36,6 +39,7 @@ export default function DashboardPage() {
   // A trained ticker joins the watchlist like a loaded one. One that is listed already may be
   // removed while the request waits, so leave that one alone.
   const handleTrain = async (ticker) => {
+    if (IS_DEMO) return
     const listed = items.some((item) => item.ticker === ticker)
     const started = await trainTicker(ticker)
     if (started && !listed) addRecent(ticker)
@@ -54,7 +58,7 @@ export default function DashboardPage() {
   const idle    = status === 'idle'
   const loading = status === 'loading'
   const typed   = tickerText.trim().toUpperCase()
-  const trainsOther = (status === 'untrained' || status === 'error') && !!typed && typed !== currentTicker
+  const trainsOther = !IS_DEMO && (status === 'untrained' || status === 'error') && !!typed && typed !== currentTicker
   const earlier = status === 'error' && !!data // results from before a training that failed
   const hasNote = status === 'untrained' || earlier || retraining
   const decimals = data ? priceDecimals([...data.actual, data.last_known_close]) : 2
@@ -67,7 +71,7 @@ export default function DashboardPage() {
         flexDirection:  'column',
         alignItems:     idle ? 'center' : 'stretch',
         justifyContent: idle ? 'center' : 'flex-start',
-        padding:        idle ? '16px' : '96px 32px 64px',
+        padding:        idle ? (IS_DEMO ? '120px 16px 32px' : '16px') : (IS_DEMO ? '148px 24px 64px' : '96px 32px 64px'),
         maxWidth:       idle ? 'none' : 1200,
         margin:         '0 auto',
       }}
@@ -103,7 +107,43 @@ export default function DashboardPage() {
           trainsOther={trainsOther}
           inputRef={inputRef}
           centered={idle}
+          demo={IS_DEMO}
+          placeholder={IS_DEMO ? DEMO_SAMPLES[0].ticker : undefined}
         />
+        {IS_DEMO && idle && (
+          <div style={{ marginTop: 20 }}>
+            <p className="label-caps" style={{ textAlign: 'center', marginBottom: 10 }}>
+              Sample tickers
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {DEMO_SAMPLES.map(({ ticker, description }) => (
+                <button
+                  key={ticker}
+                  type="button"
+                  onClick={() => handleOpenChip(ticker)}
+                  style={{
+                    display:        'flex',
+                    justifyContent: 'space-between',
+                    alignItems:     'center',
+                    width:          '100%',
+                    padding:        '10px 14px',
+                    background:     'var(--bg)',
+                    border:         '1px solid var(--border)',
+                    color:          'var(--text)',
+                    fontSize:       11,
+                    letterSpacing:  '0.08em',
+                    textTransform:  'uppercase',
+                    fontFamily:     'inherit',
+                    cursor:         'pointer',
+                  }}
+                >
+                  <strong>{ticker}</strong>
+                  <span>{description}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Watchlist chips — below the constrained wrapper, visible in both states */}
@@ -115,6 +155,24 @@ export default function DashboardPage() {
         onRemove={remove}
         inputRef={inputRef}
       />
+
+      {IS_DEMO && (
+        <p
+          className="over-lines"
+          style={{
+            width:         'fit-content',
+            maxWidth:      '100%',
+            color:         'var(--text)',
+            fontSize:      12,
+            letterSpacing: '0.04em',
+            marginTop:     12,
+            marginBottom:  0,
+            textAlign:     idle ? 'center' : 'left',
+          }}
+        >
+          {DEMO_TRAIN_DISABLED}
+        </p>
+      )}
 
       {/* Below the chips, so they stay in place when a message comes or goes. The alert is always
           on the page, because some screen readers miss one that arrives with its text */}
@@ -182,6 +240,7 @@ export default function DashboardPage() {
             dates={data?.dates}
             decimals={decimals}
             visible={!!data}
+            demoNote={IS_DEMO ? DEMO_METRICS_NOTE : null}
           />
 
           {/* Loading skeletons */}
@@ -205,20 +264,22 @@ export default function DashboardPage() {
 
           {data && (
             <>
-              <div style={{ marginBottom: 24 }}>
-                <ExportButton
-                  ticker={currentTicker}
-                  dates={data.dates}
-                  actual={data.actual}
-                  predicted={data.predicted}
-                  residuals={data.error}
-                  lastKnownDate={data.last_known_date}
-                  lastKnownClose={data.last_known_close}
-                  lastDayMayBeOpen={data.last_day_may_be_open}
-                  forecastDates={data.forecast_dates}
-                  forecast={data.forecast}
-                />
-              </div>
+              {!IS_DEMO && (
+                <div style={{ marginBottom: 24 }}>
+                  <ExportButton
+                    ticker={currentTicker}
+                    dates={data.dates}
+                    actual={data.actual}
+                    predicted={data.predicted}
+                    residuals={data.error}
+                    lastKnownDate={data.last_known_date}
+                    lastKnownClose={data.last_known_close}
+                    lastDayMayBeOpen={data.last_day_may_be_open}
+                    forecastDates={data.forecast_dates}
+                    forecast={data.forecast}
+                  />
+                </div>
+              )}
               <PriceChart
                 dates={data.dates}
                 actual={data.actual}

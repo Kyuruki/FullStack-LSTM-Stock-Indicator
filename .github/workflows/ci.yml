@@ -69,3 +69,4 @@ jobs:
       - run: node --test tests/Navbar.test.mjs
       - run: node --test tests/chartLabels.test.mjs
       - run: node --test tests/readable.test.mjs
+      - run: node --test tests/demo.test.mjs

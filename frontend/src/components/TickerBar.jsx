@@ -6,7 +6,7 @@ import { ignoreHeldEnter } from '../utils/ignoreHeldEnter'
  * `trainsOther` is true when Train Model would train the one in the box, and the page says so.
  */
 export default function TickerBar({
-  ticker, setTicker, currentTicker, onLoad, onTrain, status, retraining, trainsOther, inputRef, centered = false,
+  ticker, setTicker, currentTicker, onLoad, onTrain, status, retraining, trainsOther, inputRef, centered = false, demo = false,
 }) {
   const typed = ticker.trim().toUpperCase()
 
@@ -16,11 +16,12 @@ export default function TickerBar({
   }
 
   function handleTrain() {
+    if (demo) return
     if (typed && !isTraining) onTrain(typed)
   }
 
   function handleRetrain() {
-    if (retraining) return
+    if (demo || retraining) return
     if (!typed) setTicker(currentTicker) // so Train Model can retry it if this fails
     onTrain(currentTicker)
   }
@@ -79,7 +80,8 @@ export default function TickerBar({
           <button
             type="button"
             onClick={handleRetrain}
-            aria-disabled={retraining}
+            disabled={demo}
+            aria-disabled={demo || retraining}
             style={{
               ...trainBtn,
               padding:     '9px 19px', // with the border, as tall as Train Model
@@ -87,7 +89,7 @@ export default function TickerBar({
               border:      '1px solid var(--text)',
               color:       'var(--text)',
               fontWeight:  600,
-              ...(retraining && { opacity: 0.5, cursor: 'not-allowed' }),
+              ...((demo || retraining) && { opacity: 0.5, cursor: 'not-allowed' }),
             }}
           >
             Retrain
@@ -96,8 +98,8 @@ export default function TickerBar({
           <button
             type="button"
             onClick={handleTrain}
-            disabled={!typed}
-            aria-disabled={isTraining}
+            disabled={demo || !typed}
+            aria-disabled={demo || isTraining}
             aria-describedby={trainsOther ? 'train-target' : undefined}
             className="btn-primary"
             style={trainBtn}

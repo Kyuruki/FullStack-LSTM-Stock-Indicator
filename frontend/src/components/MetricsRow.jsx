@@ -36,7 +36,7 @@ function verdict(modelRmse, baselineRmse, decimals) {
 }
 
 export default function MetricsRow({
-  trainRmse, testRmse, baselineRmse, evaluation, dates, decimals = 2, visible,
+  trainRmse, testRmse, baselineRmse, evaluation, dates, decimals = 2, visible, demoNote = null,
 }) {
   if (!visible || trainRmse == null || testRmse == null) return null
 
@@ -57,6 +57,9 @@ export default function MetricsRow({
         {comparable && 'Model vs "Tomorrow = Today"'}
         {!comparable && (legacy ? 'Older Model: Scores Not Comparable' : 'Baseline Comparison Unavailable')}
       </h3>
+      {demoNote && (
+        <p style={{ ...note, margin: '0 0 12px', fontWeight: 600 }}>{demoNote}</p>
+      )}
       <div
         style={{
           display:             'grid',

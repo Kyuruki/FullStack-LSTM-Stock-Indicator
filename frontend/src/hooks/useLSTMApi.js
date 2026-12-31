@@ -1,8 +1,11 @@
 // frontend/src/hooks/useLSTMApi.js
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { useNotification } from './useNotification'
+import { demoFetch } from '../demo/demoApi'
 
 const BASE_URL = 'http://localhost:8000'
+const IS_DEMO = typeof __DEMO__ !== 'undefined' && __DEMO__
+const apiFetch = (path, options) => (IS_DEMO ? demoFetch(path, options) : fetch(`${BASE_URL}${path}`, options))
 const POLL_INTERVAL = 2000
 const MAX_FAILED_POLLS = 3 // in a row, before giving up
 const MAX_WAITING_POLLS = 2 // per ticker, as browsers allow only about 6 requests at once
@@ -25,7 +28,7 @@ const failureOf = (signal) => (signal.aborted
 const textOf = (reason) => (typeof reason === 'string' ? reason : '')
 
 async function fetchStatus(ticker, signal) {
-  const res  = await fetch(`${BASE_URL}/status?ticker=${encodeURIComponent(ticker)}`, { signal })
+  const res  = await apiFetch(`/status?ticker=${encodeURIComponent(ticker)}`, { signal })
   const json = await res.json()
   if (!['training', 'complete', 'error', 'idle'].includes(json.status)) throw new Error('Unexpected status reply')
   return { ...json, error_message: textOf(json.error_message) }
@@ -241,8 +244,8 @@ export function useLSTMApi() {
 
     const signal = timeLimit(PREDICT_LIMIT)
     try {
-      const res = await fetch(
-        `${BASE_URL}/predict?ticker=${encodeURIComponent(ticker)}`,
+      const res = await apiFetch(
+        `/predict?ticker=${encodeURIComponent(ticker)}`,
         { signal },
       )
       if (!res.ok) {
@@ -324,7 +327,7 @@ export function useLSTMApi() {
 
       const signal = timeLimit(REPLY_LIMIT)
       try {
-        const res = await fetch(`${BASE_URL}/train?ticker=${encodeURIComponent(ticker)}`, {
+        const res = await apiFetch(`/train?ticker=${encodeURIComponent(ticker)}`, {
           method: 'POST',
           signal,
         })

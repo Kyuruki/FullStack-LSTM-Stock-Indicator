@@ -33,11 +33,18 @@ const CHART_THEMES = {
   },
 }
 
+// Cyan is too faint on white and deep violet too faint on black, so each theme has its own pair.
+const LINE_COLORS = {
+  dark:  { actual: '#00d4ff', predicted: '#b39dff' },
+  light: { actual: '#007a99', predicted: '#4a1dff' },
+}
+
 export default function PriceChart({ dates, actual, predicted, decimals = 2, animationSpeed = 30 }) {
   const containerRef = useRef(null)
   const chartRef     = useRef(null)
   const theme        = useThemeValue()
   const themeRef     = useRef(theme)
+  const seriesRef    = useRef(null)
   themeRef.current   = theme
 
   // Data effect — rebuilds + animates only when data changes
@@ -55,8 +62,10 @@ export default function PriceChart({ dates, actual, predicted, decimals = 2, ani
     chart.applyOptions({ rightPriceScale: { entireTextOnly: true } })
     chartRef.current = chart
 
-    const actualSeries = chart.addSeries(LineSeries, { color: '#00d4ff', lineWidth: 2, title: 'Actual', priceFormat: priceFormat(decimals) })
-    const predSeries   = chart.addSeries(LineSeries, { color: '#4a1dff', lineWidth: 2, title: 'Predicted', priceFormat: priceFormat(decimals) })
+    const actualSeries = chart.addSeries(LineSeries, { color: LINE_COLORS[themeRef.current].actual, lineWidth: 2, title: 'Actual', priceFormat: priceFormat(decimals) })
+    const predSeries   = chart.addSeries(LineSeries, { color: LINE_COLORS[themeRef.current].predicted, lineWidth: 2, title: 'Predicted', priceFormat: priceFormat(decimals) })
+
+    seriesRef.current = { actual: actualSeries, predicted: predSeries }
 
     const toData = (vals) => dates.map((d, i) => ({ time: d, value: vals[i] }))
     const actualData = toData(actual)
@@ -78,12 +87,15 @@ export default function PriceChart({ dates, actual, predicted, decimals = 2, ani
       stopFollowing()
       chart.remove()
       chartRef.current = null
+      seriesRef.current = null
     }
   }, [dates, actual, predicted, decimals, animationSpeed])
 
   // Theme effect — recolors existing chart, no rebuild, no re-animation
   useEffect(() => {
     chartRef.current?.applyOptions(CHART_THEMES[theme])
+    seriesRef.current?.actual.applyOptions({ color: LINE_COLORS[theme].actual })
+    seriesRef.current?.predicted.applyOptions({ color: LINE_COLORS[theme].predicted })
   }, [theme])
 
   return (

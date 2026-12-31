@@ -2,7 +2,7 @@
 // localhost:8000 stays out of the VITE_DEMO=1 build.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,4 +58,23 @@ test('VITE_DEMO=1 build contains no localhost:8000', async () => {
   } finally {
     rmSync(outDir, { recursive: true, force: true })
   }
+})
+
+test('build includes favicon.svg link and vercel.json SPA rewrite', async () => {
+  const outDir = mkdtempSync(join(tmpdir(), 'stocksignal-assets-'))
+  try {
+    await buildInto(outDir, '1')
+    assert.equal(existsSync(join(outDir, 'favicon.svg')), true, 'build output must include favicon.svg')
+    const html = readFileSync(join(outDir, 'index.html'), 'utf8')
+    assert.match(html, /<link[^>]+rel="icon"[^>]+href="\/favicon\.svg"/, 'index.html must link /favicon.svg')
+  } finally {
+    rmSync(outDir, { recursive: true, force: true })
+  }
+
+  const vercelConfig = JSON.parse(readFileSync(join(ROOT, 'vercel.json'), 'utf8'))
+  assert.ok(Array.isArray(vercelConfig.rewrites), 'vercel.json must define rewrites')
+  assert.ok(
+    vercelConfig.rewrites.some((r) => r.source === '/(.*)' && r.destination === '/index.html'),
+    'vercel.json must rewrite unknown routes to /index.html'
+  )
 })

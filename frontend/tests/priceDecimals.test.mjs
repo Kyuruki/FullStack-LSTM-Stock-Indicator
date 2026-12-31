@@ -14,6 +14,8 @@ for (const [name, prices, expected] of [
   ['prices under a cent',        [0.0045, 0.0051], 6],
   ['prices far under a cent',    [0.0000123, 0.0000119], 8],
   ['prices that crossed a cent', [0.008, 0.5], 4],
+  ['non-finite prices ignored',  [0.02, Infinity, NaN], 5],
+  ['only non-finite prices',     [Infinity, NaN, -Infinity], 2],
 ]) {
   test(`${name}: ${expected} decimals`, () => assert.equal(priceDecimals(prices), expected))
 }

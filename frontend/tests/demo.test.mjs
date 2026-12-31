@@ -214,7 +214,17 @@ describe('demo site', () => {
           `!![...document.querySelectorAll('main button')].find((b) => b.textContent.includes(${JSON.stringify(ticker)}))`,
           `missing start-page button for ${ticker}`,
         )
-        await app.clickButton(ticker)
+        if (ticker === 'DEMO1') {
+          await app.evaluate(`[...document.querySelectorAll('main button')].find((b) => b.textContent.includes('DEMO1')).focus()`)
+          for (const type of ['keyDown', 'keyUp']) {
+            await app.page('Input.dispatchKeyEvent', {
+              type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
+              ...(type === 'keyDown' ? { text: '\r' } : {}),
+            })
+          }
+        } else {
+          await app.clickButton(ticker)
+        }
         await app.waitFor(
           `(() => { const t = document.querySelector('main').innerText.toLowerCase(); return t.includes('stock forecast: ${ticker.toLowerCase()}') && t.includes('7-day forecast') })()`,
           `${ticker} did not load`,
@@ -232,7 +242,14 @@ describe('demo site', () => {
           'metrics demo note missing',
         )
         await app.checkBanner(ticker)
-        if (ticker === 'DEMO1') await app.shot('sample')
+        if (ticker === 'DEMO1') {
+          await app.shot('sample')
+          assert.equal(
+            await app.evaluate(`document.activeElement === document.querySelector('main input')`),
+            true,
+            'keyboard sample selection must move focus to the ticker input',
+          )
+        }
 
         // Return to start page via navbar wordmark
         await app.evaluate(`document.querySelector('header a').click()`)

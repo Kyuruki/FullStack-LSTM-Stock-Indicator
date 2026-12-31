@@ -102,7 +102,7 @@ after(async () => {
   if (outDir) rmSync(outDir, { recursive: true, force: true })
 })
 
-async function openPage(t, width) {
+async function openPage(t, width, height) {
   const { browserContextId } = await send('Target.createBrowserContext')
   t.after(() => send('Target.disposeBrowserContext', { browserContextId }))
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
@@ -128,7 +128,7 @@ async function openPage(t, width) {
   await page('Network.enable')
   await page('Runtime.enable')
   await page('Page.enable')
-  await page('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 })
+  await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 768 })
 
   const evaluate = async (expression) => {
     const { result, exceptionDetails } = await page('Runtime.evaluate', {
@@ -158,6 +158,7 @@ async function openPage(t, width) {
         visible: br.width > 0 && br.height > 0 && br.top >= 0,
         belowNav: br.top >= nav.bottom - 1,
         headerBottom: hr.bottom,
+        contentTop: [...document.querySelectorAll('main *')].find((el) => !el.children.length && el.textContent.startsWith('Stock Forecast')).getBoundingClientRect().top + scrollY,
         scrollWidth: document.documentElement.scrollWidth,
         clientWidth: document.documentElement.clientWidth,
       }
@@ -165,7 +166,22 @@ async function openPage(t, width) {
     assert.equal(result.found, true, `banner not found on ${view} at ${width}px`)
     assert.equal(result.visible, true, `banner not visible on ${view} at ${width}px`)
     assert.equal(result.belowNav, true, `banner overlaps nav on ${view} at ${width}px`)
+    assert.ok(result.contentTop >= result.headerBottom, `header covers the title on ${view} at ${width}px`)
     assert.equal(result.scrollWidth, result.clientWidth, `sideways scroll on ${view} at ${width}px`)
+  }
+  // A real mouse click, so a button that something covers does not count as working
+  const clickButton = async (text) => {
+    const spot = await evaluate(`(() => {
+      const button = [...document.querySelectorAll('main button')].find((b) => b.textContent.includes(${JSON.stringify(text)}))
+      button.scrollIntoView({ block: 'nearest' })
+      const { left, top, width, height } = button.getBoundingClientRect()
+      const x = left + width / 2, y = top + height / 2
+      return { x, y, onTop: button.contains(document.elementFromPoint(x, y)) }
+    })()`)
+    assert.ok(spot.onTop, `${text} is covered at ${width}px`)
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page('Input.dispatchMouseEvent', { type, x: spot.x, y: spot.y, button: 'left', clickCount: 1 })
+    }
   }
   const shot = async (name) => {
     if (!SCREENSHOT_DIR) return
@@ -179,13 +195,13 @@ async function openPage(t, width) {
   await waitFor(`!!document.querySelector('main input')`, 'app did not load')
   await evaluate(`Promise.all(document.querySelector('main').getAnimations().map((a) => a.finished)).then(() => true)`)
 
-  return { page, evaluate, waitFor, checkBanner, shot, requests, consoleErrors }
+  return { page, evaluate, waitFor, checkBanner, clickButton, shot, requests, consoleErrors }
 }
 
 describe('demo site', () => {
-  for (const width of [390, 1280]) {
-    test(`works offline with sample buttons, unknown ticker, and reload at ${width}px`, async (t) => {
-      const app = await openPage(t, width)
+  for (const [width, height] of [[320, 480], [390, 900], [1280, 900]]) {
+    test(`works offline with sample buttons, unknown ticker, and reload at ${width}x${height}px`, async (t) => {
+      const app = await openPage(t, width, height)
 
       // Start page
       await app.checkBanner('start page')
@@ -198,7 +214,7 @@ describe('demo site', () => {
           `!![...document.querySelectorAll('main button')].find((b) => b.textContent.includes(${JSON.stringify(ticker)}))`,
           `missing start-page button for ${ticker}`,
         )
-        await app.evaluate(`[...document.querySelectorAll('main button')].find((b) => b.textContent.includes(${JSON.stringify(ticker)})).click()`)
+        await app.clickButton(ticker)
         await app.waitFor(
           `(() => { const t = document.querySelector('main').innerText.toLowerCase(); return t.includes('stock forecast: ${ticker.toLowerCase()}') && t.includes('7-day forecast') })()`,
           `${ticker} did not load`,
@@ -230,7 +246,7 @@ describe('demo site', () => {
       await app.evaluate(`document.querySelector('main input').focus()`)
       await app.evaluate(`document.querySelector('main input').select()`)
       await app.page('Input.insertText', { text: 'AAPL' })
-      await app.evaluate(`[...document.querySelectorAll('main button')].find((b) => b.textContent === 'Load').click()`)
+      await app.clickButton('Load')
       await app.waitFor(
         `document.querySelector('main [role=alert]')?.textContent.includes('DEMO1')`,
         'unknown ticker message missing sample names',

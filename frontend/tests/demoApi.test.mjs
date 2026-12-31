@@ -100,21 +100,26 @@ describe('demoApi', () => {
     assert.deepEqual(second, first)
   })
 
-  test('rejects unknown tickers with 400 and names every available sample', async () => {
-    const res = await demoApi.demoFetch('/predict?ticker=AAPL')
-    assert.equal(res.status, 400)
-    const body = await res.json()
-    assert.equal(typeof body.detail, 'string')
-    for (const { ticker } of demoApi.DEMO_SAMPLES) {
-      assert.ok(body.detail.includes(ticker), `detail should mention ${ticker}: ${body.detail}`)
+  test('makes the same data again after a reload', async () => {
+    // Each query string gives a new copy of the module, without the other one's saved results
+    const [one, two] = await Promise.all(['one', 'two'].map((copy) => import(`../src/demo/demoApi.js?${copy}`)))
+    assert.notEqual(one.demoFetch, two.demoFetch)
+    for (const { ticker } of one.DEMO_SAMPLES) {
+      const [a, b] = await Promise.all([one, two].map(async (m) => (await m.demoFetch(`/predict?ticker=${ticker}`)).json()))
+      assert.deepEqual(a, b)
     }
   })
 
-  test('rejects invalid ticker formats with 400', async () => {
-    const res = await demoApi.demoFetch('/predict?ticker=BAD%20TICKER')
-    assert.equal(res.status, 400)
-    const body = await res.json()
-    assert.equal(body.detail, 'Invalid ticker format')
+  test('rejects unknown, malformed and reserved tickers with 400 and names every available sample', async () => {
+    for (const typed of ['AAPL', 'BAD TICKER', '..', 'CON', '']) {
+      const res = await demoApi.demoFetch(`/predict?ticker=${encodeURIComponent(typed)}`)
+      assert.equal(res.status, 400)
+      const body = await res.json()
+      assert.equal(typeof body.detail, 'string')
+      for (const { ticker } of demoApi.DEMO_SAMPLES) {
+        assert.ok(body.detail.includes(ticker), `detail for "${typed}" should mention ${ticker}: ${body.detail}`)
+      }
+    }
   })
 
   test('answers /status for demo, unknown, and invalid tickers', async () => {

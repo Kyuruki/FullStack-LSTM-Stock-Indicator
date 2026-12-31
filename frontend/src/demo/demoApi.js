@@ -179,8 +179,7 @@ export async function demoFetch(url) {
   }
 
   if (parsed.pathname === '/predict') {
-    if (error) return jsonResponse({ detail: error }, 400)
-    if (!SAMPLE_CONFIG[ticker]) {
+    if (error || !SAMPLE_CONFIG[ticker]) {
       const sampleList = DEMO_SAMPLES.map((s) => s.ticker).join(', ')
       return jsonResponse({
         detail: `Demo mode only includes these sample tickers: ${sampleList}.`,

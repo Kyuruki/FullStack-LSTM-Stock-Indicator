@@ -1435,3 +1435,68 @@ test('leaving the page aborts in-flight checkTraining requests and stops polling
   assert.equal(api.isTraining('A'), false)
   assertQuiet()
 })
+
+for (const [name, settleCheck] of [
+  ['says idle', () => reply('/status?ticker=A', { status: 'idle', progress: 0 })],
+  ['says complete', () => reply('/status?ticker=A', { status: 'complete', progress: 100 })],
+  ['fails', () => fail('/status?ticker=A')],
+  ['takes too long', () => pass(30)],
+  ['is ended by leaving the page', leave],
+]) {
+  test(`a ticker counts as training while its reload check waits, until that ${name}`, async () => {
+    api.checkTraining(['A'])
+    assert.equal(api.isTraining('A'), true)
+    assert.equal(api.isTraining('B'), false)
+    await settleCheck()
+    await settle()
+    assert.equal(api.isTraining('A'), false)
+    assertQuiet()
+  })
+}
+
+for (const [name, results] of [
+  ['first training', { status: 'untrained' }],
+  ['retraining', scores('A', 5)],
+]) {
+  test(`a late reload check does not bring back a ${name} that /predict found and that has ended`, async () => {
+    api.checkTraining(['A'])
+    const stale = pending('/status?ticker=A')
+    api.loadTicker('A')
+    await reply('/predict?ticker=A', { ...results, training_progress: 80 })
+    assert.equal(api.isTraining('A'), true)
+    await poll('A', { status: 'complete' })
+    await reply('/predict?ticker=A', scores('A'))
+    await answer(stale, running(70))
+    assert.equal(api.isTraining('A'), false)
+    assert.deepEqual(screen(), { ...B_SHOWN, shown: 'A', currentTicker: 'A' })
+    assertQuiet()
+  })
+}
+
+for (const [name, results, answerQuestion] of [
+  ['results without a training', scores('A')],
+  ['no model and no training', { status: 'untrained' }, () => reply('/status?ticker=A', { status: 'idle' })],
+]) {
+  test(`a late reload check does not start polling after /predict found ${name}`, async () => {
+    api.checkTraining(['A'])
+    const stale = pending('/status?ticker=A')
+    api.loadTicker('A')
+    await reply('/predict?ticker=A', results)
+    await answerQuestion?.()
+    const shown = screen()
+    await answer(stale, running(70))
+    assert.equal(api.isTraining('A'), false)
+    assert.deepEqual(screen(), shown)
+    assertQuiet()
+  })
+}
+
+test('a reload check still counts when opening its ticker fails', async () => {
+  api.checkTraining(['A'])
+  api.loadTicker('A')
+  await fail('/predict?ticker=A')
+  assert.equal(api.isTraining('A'), true)
+  await reply('/status?ticker=A', running(20))
+  assert.equal(api.isTraining('A'), true)
+  await pollAll({ A: running(30) })
+})

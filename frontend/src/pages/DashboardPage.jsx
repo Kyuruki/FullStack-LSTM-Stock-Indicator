@@ -22,10 +22,13 @@ export default function DashboardPage() {
   const { items, addRecent, pin, unpin, remove } = useWatchlist(isTraining)
 
   // Restore active training state for recent watchlist tickers after a reload
-  // using /status only (no price downloads or new training).
+  // using /status only (no price downloads or new training). The timer lets Strict Mode,
+  // which mounts twice in a row during development, cancel the first round before it is sent.
   useEffect(() => {
     const recents = items.filter((item) => !item.pinned).map((item) => item.ticker)
-    if (recents.length) checkTraining?.(recents)
+    if (!recents.length) return
+    const timer = setTimeout(() => checkTraining(recents))
+    return () => clearTimeout(timer)
   }, [])
 
   const handleLoad = useCallback(async (ticker) => {

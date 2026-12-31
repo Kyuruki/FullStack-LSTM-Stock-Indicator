@@ -1001,6 +1001,59 @@ describe('dashboard', { concurrency: 4 }, () => {
     )
   })
 
+  // Reloads with made-up /status replies that wait until `window.answerStatus[ticker](reply)`
+  const reloadHoldingStatus = async (app) => {
+    await app.page('Page.addScriptToEvaluateOnNewDocument', {
+      source: `{
+        const answerOthers = window.fetch
+        window.statusCalls = []
+        window.answerStatus = {}
+        window.fetch = (address, options) => {
+          const { pathname, searchParams } = new URL(address)
+          if (pathname !== '/status') return answerOthers(address, options)
+          const ticker = searchParams.get('ticker')
+          window.statusCalls.push(ticker)
+          return new Promise((resolve, reject) => {
+            window.answerStatus[ticker] = (reply) => resolve(new Response(JSON.stringify(reply)))
+            options.signal.addEventListener('abort', () => reject(options.signal.reason))
+          })
+        }
+      }`,
+    })
+    await app.evaluate(`void (window.old = true)`)
+    await app.page('Page.reload')
+    await app.waitFor(`!window.old && window.statusCalls?.length >= 3`, 'the recent tickers were not checked')
+  }
+
+  for (const [reply, expected] of [
+    [{ status: 'training', progress: 40 }, 'KO IBM AMD TSLA'],
+    [{ status: 'idle', progress: 0 }, 'KO IBM AMD'],
+  ]) {
+    test(`a recent ticker stays while its check after a reload waits, and then if it is ${reply.status} ${expected.includes('TSLA') ? 'too' : 'makes room'}`, async (t) => {
+      const app = await open(t, 390, 'dark', { pinned: [], recents: ['AMD', 'MSFT', 'TSLA'] })
+      await reloadHoldingStatus(app)
+      const idle = JSON.stringify({ status: 'idle', progress: 0 })
+      await app.evaluate(`answerStatus.AMD(${idle}), answerStatus.MSFT(${idle}), new Promise((r) => setTimeout(r, 100))`)
+      const load = async (ticker) => {
+        await app.type(ticker)
+        await app.press('Load')
+        await app.waitFor(`${CHIPS}.includes('${ticker}')`, `${ticker} did not load`)
+      }
+      await load('IBM')
+      await chipsAre(app, 'IBM AMD MSFT TSLA')
+      await app.evaluate(`answerStatus.TSLA(${JSON.stringify(reply)}), new Promise((r) => setTimeout(r, 100))`)
+      await load('KO')
+      await chipsAre(app, expected)
+    })
+  }
+
+  test('each recent ticker is checked only once after a reload, also in React\'s Strict Mode', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: ['AAPL'], recents: ['AMD', 'MSFT', 'TSLA'] })
+    await reloadHoldingStatus(app)
+    await new Promise((r) => setTimeout(r, 500)) // a second round would come right away
+    assert.deepEqual(await app.evaluate(`window.statusCalls`), ['AMD', 'MSFT', 'TSLA'])
+  })
+
   test('a ticker whose training is refused after another was opened does not join the watchlist', async (t) => {
     const app = await open(t, 390)
     await SCREENS.untrained(app)

@@ -120,7 +120,11 @@ export default function DashboardPage() {
                 <button
                   key={ticker}
                   type="button"
-                  onClick={() => handleOpenChip(ticker)}
+                  onClick={(event) => {
+                    // The sample button unmounts on load. Keep keyboard focus in the form.
+                    if (event.detail === 0) inputRef.current?.focus({ preventScroll: true })
+                    handleOpenChip(ticker)
+                  }}
                   style={{
                     display:        'flex',
                     justifyContent: 'space-between',

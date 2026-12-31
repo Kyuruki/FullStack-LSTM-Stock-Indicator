@@ -45,6 +45,7 @@ export default function ForecastChart({
   actual,
   lastKnownDate,
   lastKnownClose,
+  lastDayMayBeOpen,
   forecastDates,
   forecast,
   decimals = 2,
@@ -176,6 +177,12 @@ export default function ForecastChart({
           ))}
         </div>
       </div>
+      {lastDayMayBeOpen && (
+        <p style={{ background: 'var(--bg)', color: 'var(--text)', fontSize: 13, lineHeight: 1.5, margin: 0, paddingBottom: 12 }}>
+          The last price is from {lastKnownDate}. That day may not be over where it trades,
+          so the price may still change, and the forecast with it.
+        </p>
+      )}
       <div ref={containerRef} style={SWIPES} />
     </div>
   )

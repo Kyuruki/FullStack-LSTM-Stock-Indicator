@@ -507,3 +507,119 @@ def test_bug_in_the_download_does_not_blame_the_ticker_or_the_model(tiny_pipelin
 
     assert reply.status_code == 500
     assert reply.json()["detail"] == _SERVER_ERROR
+
+
+# ── A last price from a day that is not over ─────────────────────────────────
+
+def _table_until(last, timezone=None):
+    """yfinance's table with a last row for `last`, in the time zone of the exchange."""
+    table = _yahoo_table(_synthetic_series(130)[0])
+    table.index = pd.bdate_range(end=last, periods=130, name="Date", tz=timezone)
+    return table
+
+
+def _clock(now):
+    """The time in Greenwich is now[0]."""
+    return patch("pipeline.datetime", **{
+        "now.side_effect": lambda tz: pd.Timestamp(now[0], tz="UTC").to_pydatetime().astimezone(tz)})
+
+
+@pytest.mark.parametrize("timezone, last, now, unsure", [
+    ("America/New_York", "2024-03-08", "2024-03-08 15:00", True),  # Friday, market open
+    # Saturday in Greenwich already. Yahoo's table does not say when the market closed.
+    ("America/New_York", "2024-03-08", "2024-03-09 03:00", True),
+    ("America/New_York", "2024-03-08", "2024-03-09 05:00", False),  # midnight in New York
+    ("America/New_York", "2024-03-08", "2024-03-10 15:00", False),  # Sunday, market closed
+    ("America/New_York", "2024-03-07", "2024-03-08 13:00", False),  # before the market opens
+    ("Asia/Tokyo", "2024-03-08", "2024-03-08 14:59", True),
+    ("Asia/Tokyo", "2024-03-08", "2024-03-08 15:00", False),  # still Friday in Greenwich
+    ("UTC", "2024-03-08", "2024-03-08 23:59", True),  # crypto
+    ("UTC", "2024-03-08", "2024-03-09 00:00", False),
+    # Currencies already have a row for Monday when it is Sunday evening elsewhere
+    ("Europe/London", "2024-03-11", "2024-03-10 23:30", True),
+    # Without a time zone, only a day that is over everywhere is over
+    (None, "2024-03-08", "2024-03-09 11:59", True),
+    (None, "2024-03-08", "2024-03-09 12:00", False),
+])
+def test_last_price_of_an_unfinished_day_is_told(tiny_pipeline, timezone, last, now, unsure):
+    """While a market is open, Yahoo's last row holds the price so far, not the close."""
+    from pipeline import run_predict, run_training
+    with _clock([now]), patch("pipeline.yf.download", return_value=_table_until(last, timezone)):
+        run_training("NEWCO")
+        result = run_predict("NEWCO")
+
+    assert result["last_known_date"] == last
+    assert result["last_day_may_be_open"] is unsure
+
+
+def test_day_that_ends_during_the_download_counts_as_unfinished(tiny_pipeline):
+    """The price may have been sent just before midnight."""
+    from pipeline import run_predict, run_training
+    now = ["2024-03-08 23:59"]
+
+    def download(*args, **kwargs):
+        now[0] = "2024-03-09 00:01"
+        return _table_until("2024-03-08", "UTC")
+
+    with _clock(now), patch("pipeline.yf.download", side_effect=download):
+        run_training("NEWCO")
+        now[0] = "2024-03-08 23:59"
+        assert run_predict("NEWCO")["last_day_may_be_open"] is True
+
+
+def test_training_and_scores_leave_the_newest_price_out(tiny_pipeline):
+    """So a price that can still change does not reach them, only the forecast."""
+    import torch
+    prices, dates = _synthetic_series()
+    changed = prices.copy()
+    changed[-1] += 50
+    results = []
+    for series in (prices, changed):
+        torch.manual_seed(0)
+        _train(series, dates)
+        results.append(_predict(series, dates))
+
+    differing = {key for key in results[0] if results[0][key] != results[1][key]}
+    assert differing == {"last_known_close", "forecast"}
+
+
+@pytest.mark.parametrize("timezone", ["America/New_York", "Asia/Tokyo", "Pacific/Auckland", "UTC"])
+@pytest.mark.parametrize("told", [True, False])
+def test_yfinance_tells_the_time_zone_and_keeps_the_dates(timezone, told):
+    """yfinance's own download, with only the part that asks Yahoo replaced."""
+    import pipeline
+
+    class FakeTicker:
+        _price_history = None
+
+        def __init__(self, ticker):
+            pass
+
+        def history(self, **kwargs):
+            return pd.DataFrame({"Close": [1.0, 2.0]}, index=pd.DatetimeIndex(
+                ["2024-03-07", "2024-03-08"], name="Date", tz=timezone))
+
+    with patch("yfinance.multi.Ticker", FakeTicker), \
+         patch("pipeline._TELLS_TIMEZONE", told), \
+         patch("socket.socket.connect", side_effect=AssertionError("no network in tests")):
+        prices, dates = pipeline.download_prices("ZONED")
+
+    assert dates == ["2024-03-07", "2024-03-08"]
+    assert str(pipeline._timezones["ZONED"]) == (timezone if told else "None")
+
+
+@pytest.mark.parametrize("version, tells", [
+    ("0.2.36", False), ("1.3.9", False), ("1.4.0", True), ("1.10.1", True), ("2.0", True), (None, False)])
+def test_older_yfinance_is_not_asked_for_time_zones(version, tells):
+    """It would give them in Greenwich time, where a day in Tokyo is the one before."""
+    import importlib.util
+    import pipeline
+    import yfinance
+    with patch.object(yfinance, "__version__", version, create=True):
+        if version is None:
+            del yfinance.__version__
+        spec = importlib.util.spec_from_file_location("pipeline_again", pipeline.__file__)
+        again = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(again)
+
+    assert again._TELLS_TIMEZONE is tells

@@ -4,9 +4,11 @@ import io
 import logging
 import os
 import pickle
+import re
 import tempfile
 import threading
 from bisect import bisect_right
+from datetime import datetime, timedelta, timezone, tzinfo
 
 import numpy as np
 import torch
@@ -125,13 +127,34 @@ def no_data_message(ticker: str) -> str:
             "again later in case Yahoo Finance could not be reached.")
 
 
+# From 1.4 on, yfinance can give days in the time zone of the exchange. Before, it changed
+# them to Greenwich time, which moves the days of exchanges in Asia.
+_TELLS_TIMEZONE = tuple(
+    int(n) for n in re.findall(r"\d+", getattr(yf, "__version__", "0"))[:2]) >= (1, 4)
+# Time zone of each ticker's exchange, as told by its latest download
+_timezones: dict[str, tzinfo | None] = {}
+# Where every day ends last, for a ticker without one
+_LAST_TIMEZONE = timezone(timedelta(hours=-12))
+
+
+def may_be_open(ticker: str, date: str, asked: datetime) -> bool:
+    """Whether `date` was not over yet at the ticker's exchange when prices were `asked` for.
+
+    Yahoo's last row can then be the price so far. The table does not say when a market
+    closes, so this stays True between the close and midnight.
+    """
+    return date >= asked.astimezone(_timezones.get(ticker) or _LAST_TIMEZONE).strftime("%Y-%m-%d")
+
+
 def download_prices(ticker: str) -> tuple[np.ndarray, list[str]]:
     """Download close prices from yfinance. Returns (prices_array, date_strings).
 
     Raises ValueError if ticker returns no data.
     """
     try:
-        df = yf.download(ticker, DATA_START, auto_adjust=True, progress=False)
+        df = yf.download(
+            ticker, DATA_START, auto_adjust=True, progress=False,
+            ignore_tz=not _TELLS_TIMEZONE)
     except (OSError, YFException) as exc:
         # Mostly yfinance returns an empty table when Yahoo cannot be reached, but it looks
         # up ISINs first and lets that fail. Network errors are OSErrors.
@@ -148,6 +171,7 @@ def download_prices(ticker: str) -> tuple[np.ndarray, list[str]]:
     close = close.dropna()
     if close.empty:
         raise PriceDataError(no_data_message(ticker))
+    _timezones[ticker] = close.index.tz
     dates = close.index.strftime("%Y-%m-%d").tolist()
     prices = close.values.reshape(-1, 1).astype(float)
     return prices, dates
@@ -285,6 +309,7 @@ def run_predict(ticker: str) -> dict | None:
             and not os.path.exists(model_path(ticker))):
         raise UnreadableModelError(f"the older model of {ticker} has no scaler file")
 
+    asked = datetime.now(timezone.utc)
     # Outside the try: a failure here says nothing about the saved model
     prices, dates = download_prices(ticker)
 
@@ -381,6 +406,7 @@ def run_predict(ticker: str) -> dict | None:
             # Fed to the model but not evaluated, so it is absent from "actual"
             "last_known_date": dates[-1],
             "last_known_close": float(prices[-1, 0]),
+            "last_day_may_be_open": may_be_open(ticker, dates[-1], asked),
             "forecast_dates": forecast_dates,
             "forecast": forecast,
         }

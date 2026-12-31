@@ -126,6 +126,14 @@ test('heading and key hide the moving background and wrap on narrow screens', ()
   assert.match(row, /flex-wrap:wrap/)
 })
 
+test('a last price from a day that may not be over is said to be one', () => {
+  const page = (props) => renderToStaticMarkup(ForecastChart({ ...response, ...lastKnown, animationSpeed: 0, ...props }))
+  assert.match(page({ lastDayMayBeOpen: true }),
+    /The last price is from 2024-03-08\. That day may not be over where it trades/)
+  assert.doesNotMatch(page({ lastDayMayBeOpen: false }), /may not be over/)
+  assert.doesNotMatch(page({}), /may not be over/) // older responses do not tell
+})
+
 /** WCAG contrast ratio of two #rrggbb colours. */
 function contrast(a, b) {
   const [hi, lo] = [a, b].map((hex) => [1, 3, 5]
@@ -196,6 +204,11 @@ const FORECAST = ['2024-03-11,13', '2024-03-12,14']
 test('full CSV has the last known close in its own labelled section', async () => {
   assert.deepEqual(await exportCsv(lastKnown), [
     ...PREDICTIONS, '', '# Last known close', '2024-03-08,12', '', '# Forecast', ...FORECAST])
+})
+
+test('full CSV says so when the last known close may be from an unfinished day', async () => {
+  assert.deepEqual(await exportCsv({ ...lastKnown, lastDayMayBeOpen: true }), [
+    ...PREDICTIONS, '', '# Last known price (the day may not be over)', '2024-03-08,12', '', '# Forecast', ...FORECAST])
 })
 
 test('CSV is unchanged when the fields are missing', async () => {

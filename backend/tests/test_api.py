@@ -106,6 +106,25 @@ def test_predict_tells_that_a_new_training_runs(client):
     assert after == MOCK_PAYLOAD
 
 
+@pytest.mark.parametrize("reply", ["complete", "unusable", "unreadable"])
+def test_predict_tells_of_a_training_that_starts_meanwhile(client, reply):
+    """The download of the prices can take a minute, and another tab can press Retrain."""
+    import main
+
+    def slow_predict(ticker):
+        main._set_state(ticker, status="training", progress=3)
+        if reply == "unreadable":
+            raise main.UnreadableModelError("damaged")
+        return dict(MOCK_PAYLOAD) if reply == "complete" else None
+
+    with patch.dict(main.training_state, {}, clear=True), \
+         patch("main.is_trained", return_value=True), \
+         patch("main.run_predict", side_effect=slow_predict):
+        answer = client.get("/predict?ticker=AAPL").json()
+
+    assert answer["training_progress"] == 3
+
+
 @pytest.mark.parametrize("unreadable", [False, True])
 def test_predict_without_a_model_tells_that_a_training_runs(client, unreadable):
     """Else the page says that there is no model until /status answers too."""

@@ -104,10 +104,15 @@ def predict(ticker: str):
     """
     ticker = _normalize_ticker(ticker)
     # Read first: a training that ends meanwhile may be too late for this reply
-    state = _get_state(ticker)
-    running = {"training_progress": state["progress"]} if state["status"] == "training" else {}
+    before = _get_state(ticker)
+
+    def running() -> dict:
+        # One can also start meanwhile, as downloading the prices may take a minute
+        state = before if before["status"] == "training" else _get_state(ticker)
+        return {"training_progress": state["progress"]} if state["status"] == "training" else {}
+
     if not is_trained(ticker):
-        return {"status": "untrained", **running}
+        return {"status": "untrained", **running()}
 
     try:
         payload = run_predict(ticker)
@@ -116,13 +121,13 @@ def predict(ticker: str):
         raise HTTPException(status_code=400, detail=str(exc))
     except UnreadableModelError:
         logger.exception("Predicting %s failed", ticker)
-        return {"status": "untrained", "unreadable": True, **running}
+        return {"status": "untrained", "unreadable": True, **running()}
 
     if payload is None:
         # The model was missing or could not be used
-        return {"status": "untrained", **running}
+        return {"status": "untrained", **running()}
 
-    return {**payload, **running}
+    return {**payload, **running()}
 
 
 @app.post("/train")

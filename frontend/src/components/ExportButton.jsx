@@ -10,6 +10,7 @@ export default function ExportButton({
   residuals,
   lastKnownDate,
   lastKnownClose,
+  lastDayMayBeOpen,
   forecastDates,
   forecast,
 }) {
@@ -60,7 +61,8 @@ export default function ExportButton({
     if (includeForecast) {
       if (includePred) {
         if (lastKnownDate != null && lastKnownClose != null) {
-          rows.push('', '# Last known close', `${lastKnownDate},${lastKnownClose}`)
+          const heading = lastDayMayBeOpen ? '# Last known price (the day may not be over)' : '# Last known close'
+          rows.push('', heading, `${lastKnownDate},${lastKnownClose}`)
         }
         rows.push('')
         rows.push('# Forecast')

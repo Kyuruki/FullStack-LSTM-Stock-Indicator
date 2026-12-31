@@ -54,6 +54,13 @@ test('a saved model that cannot be read is not called missing, and training is o
   assert.match(render({ status: 'untrained', unreadable: false }), /No model found/)
 })
 
+test('the time a training takes is not promised to be short', () => {
+  // On a processor without a graphics card, 1000 epochs take about 8 minutes
+  const page = render({ status: 'untrained' })
+  assert.match(page, /Training can take ten minutes or more, depending on the computer\./)
+  assert.doesNotMatch(page, /1–3 minutes/)
+})
+
 test('the start page names no ticker', () => {
   assert.doesNotMatch(render({ status: 'idle' }), /TEST/)
 })

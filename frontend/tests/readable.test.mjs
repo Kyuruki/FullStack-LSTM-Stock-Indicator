@@ -201,6 +201,11 @@ const SCREENS = {
     await press('AAPL')
     await shows('7-Day Forecast')
   },
+  'results from a day that may not be over': async ({ backend, press, shows }) => {
+    await backend({ predict: { ...PREDICTION, last_day_may_be_open: true } })
+    await press('AAPL')
+    await shows('The last price is from 2024-01-05')
+  },
   'a failed retrain': async ({ backend, press, shows }) => {
     await SCREENS.results({ press, shows })
     await backend({ status: 'error' })
@@ -285,7 +290,7 @@ describe('dashboard', { concurrency: 4 }, () => {
           assert.ok(texts > 5)
           assert.deepEqual(covered, [])
           // The lines still show around the text. The charts fill most of the results screen.
-          assert.ok(share > (['results', 'a failed retrain'].includes(name) ? 0.05 : 0.6), `only ${share} of the page still shows the animation`)
+          assert.ok(share > (['results', 'results from a day that may not be over', 'a failed retrain'].includes(name) ? 0.05 : 0.6), `only ${share} of the page still shows the animation`)
         })
       }
     }
@@ -891,6 +896,34 @@ describe('dashboard', { concurrency: 4 }, () => {
     await app.shows('No model found')
     await app.backend({ holdTrain: false })
     await chipsAre(app, '★AAPL TSLA NVDA')
+  })
+
+  test('a ticker that is training stays in the watchlist until it ends', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: [], recents: ['AMD'] })
+    const load = async (ticker) => {
+      await app.type(ticker)
+      await app.press('Load')
+      await app.waitFor(`${CHIPS}.includes('${ticker}')`, `${ticker} did not load`)
+    }
+    await load('TSLA')
+    await app.press('Retrain')
+    await app.shows('400 / 1000')
+    await app.press('AMD') // the ticker box cannot be used while a training is shown
+    await app.shows('Stock Forecast: AMD')
+    await app.shows('7-Day Forecast')
+    for (const ticker of ['IBM', 'KO', 'PEP']) await load(ticker)
+    await chipsAre(app, 'PEP KO IBM TSLA')
+    // Unpinning adds to the same part of the list
+    await tap(app, 'Pin KO')
+    await load('GE')
+    await tap(app, 'Unpin KO')
+    await chipsAre(app, 'KO GE PEP TSLA')
+
+    // Once it has ended, it makes room like any other
+    await app.backend({ status: 'complete' })
+    await new Promise((r) => setTimeout(r, 3000)) // the page asks every 2 seconds
+    await load('CAT')
+    await chipsAre(app, 'CAT KO GE')
   })
 
   test('a ticker whose training is refused after another was opened does not join the watchlist', async (t) => {

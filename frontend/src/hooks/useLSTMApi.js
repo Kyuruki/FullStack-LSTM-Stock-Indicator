@@ -71,6 +71,7 @@ async function askStatus(ticker, isWanted, onAsk = () => {}) {
  *                  Also follows a training that another tab, or this page before a reload, started
  *   trainTicker  — async (ticker) => true if the backend is known to have started the training
  *   isTraining   — (ticker) => true while this page follows a training of it, whatever it shows
+ *   checkTraining — (tickers) => checks /status once per ticker to restore running trainings after reload
  */
 export function useLSTMApi() {
   const [data,         setData]         = useState(null)
@@ -94,6 +95,8 @@ export function useLSTMApi() {
   const missedRef      = useRef(new Map())
   // Ends the question about a training started elsewhere, once nobody waits for its answer
   const questionRef    = useRef(null)
+  // In-flight one-shot status checks for recent tickers after a reload
+  const checksRef      = useRef(new Map())
   const { requestPermission, notify } = useNotification()
 
   /** Ends the polling for this ticker. Replies still in flight are ignored. */
@@ -105,14 +108,16 @@ export function useLSTMApi() {
   useEffect(() => () => {
     latestRef.current = null
     questionRef.current?.abort()
+    checksRef.current.forEach(({ controller }) => controller.abort())
+    checksRef.current.clear()
     ;[...trainingsRef.current.keys()].forEach(stopFollowing)
   }, [])
 
   // Beside a newer load, the reason alone could read as if the load had failed
   function showTrainingFailure(request, message, besideLoad = message) {
     const { ticker } = request
-    // Training continues in the background if another ticker is selected
-    if (latestRef.current.ticker !== ticker) {
+    // Training continues in the background if another ticker is selected or none is open yet
+    if (latestRef.current?.ticker !== ticker) {
       missedRef.current.set(ticker, besideLoad)
       return
     }
@@ -155,11 +160,11 @@ export function useLSTMApi() {
           healthyPoll = poll
           failedPolls = failedPolls.filter((failed) => failed > poll)
           request.progress = json.progress ?? 0
-          if (latestRef.current === request || latestRef.current.retraining === request) setProgress(request.progress)
+          if (latestRef.current === request || latestRef.current?.retraining === request) setProgress(request.progress)
         } else if (json.status === 'complete') {
           stopFollowing(ticker)
           finishedRef.current.add(ticker)
-          if (latestRef.current.ticker === ticker) loadTicker(ticker)
+          if (latestRef.current?.ticker === ticker) loadTicker(ticker)
           notify(ticker) // last, because some browsers throw here
         } else {
           stopFollowing(ticker)
@@ -194,13 +199,14 @@ export function useLSTMApi() {
     if (state?.status === 'complete') {
       loadTicker(ticker, true) // it ended just now, or its model cannot be read
     } else if (state?.status === 'training') {
-      const training = { ticker, progress: state.progress ?? 0 }
+      const following = trainingsRef.current.get(ticker)
+      const training = following ?? { ticker, progress: state.progress ?? 0 }
       latestRef.current = training
       trainingsRef.current.set(ticker, training)
       setApiError(null)
       setProgress(training.progress)
       setStatus('training')
-      followTraining(training)
+      if (!following) followTraining(training)
     }
   }
 
@@ -285,6 +291,8 @@ export function useLSTMApi() {
   const trainTicker = useCallback(
     async (ticker) => {
       const request = { ticker, progress: 0 }
+      checksRef.current.get(ticker)?.controller.abort()
+      checksRef.current.delete(ticker)
       stopFollowing(ticker) // an earlier request to train the same ticker
       latestRef.current = request
       questionRef.current?.abort()
@@ -360,6 +368,29 @@ export function useLSTMApi() {
     [loadTicker, requestPermission],
   )
 
+  /** Checks /status once per ticker to resume following trainings after a reload. */
+  const checkTraining = useCallback((tickers) => {
+    for (const ticker of new Set(tickers)) {
+      if (trainingsRef.current.has(ticker) || checksRef.current.has(ticker)) continue
+      const controller = new AbortController()
+      const check = { controller }
+      checksRef.current.set(ticker, check)
+      const signal = timeLimit(REPLY_LIMIT, controller)
+      fetchStatus(ticker, signal)
+        .then((state) => {
+          if (checksRef.current.get(ticker) !== check) return
+          checksRef.current.delete(ticker)
+          if (state.status !== 'training' || trainingsRef.current.has(ticker)) return
+          const training = { ticker, progress: state.progress ?? 0 }
+          trainingsRef.current.set(ticker, training)
+          followTraining(training)
+        })
+        .catch(() => {
+          if (checksRef.current.get(ticker) === check) checksRef.current.delete(ticker)
+        })
+    }
+  }, [])
+
   return {
     data,
     status,
@@ -371,5 +402,6 @@ export function useLSTMApi() {
     loadTicker,
     trainTicker,
     isTraining: (ticker) => trainingsRef.current.has(ticker),
+    checkTraining,
   }
 }

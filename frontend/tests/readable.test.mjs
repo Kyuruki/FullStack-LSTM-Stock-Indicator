@@ -926,6 +926,81 @@ describe('dashboard', { concurrency: 4 }, () => {
     await chipsAre(app, 'CAT KO GE')
   })
 
+  test('a ticker that is training stays in the watchlist after a reload until it ends', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: [], recents: ['TSLA', 'AMD'] })
+    // Simulate a backend where TSLA is still training across a full page reload
+    await app.evaluate(`{
+      window.statusCalls = []
+      window.allRequests = []
+      window.tslaStatus = 'training'
+      window.fetch = async (address) => {
+        const { pathname: path, searchParams } = new URL(address)
+        const ticker = searchParams.get('ticker')
+        window.allRequests.push(path + ' ' + ticker)
+        if (path === '/status') {
+          window.statusCalls.push(ticker)
+          return new Response(JSON.stringify(ticker === 'TSLA'
+            ? { status: window.tslaStatus, progress: 40 }
+            : { status: 'idle', progress: 0 }))
+        }
+        return new Response(JSON.stringify(path === '/predict' ? ${JSON.stringify(PREDICTION)} : { status: 'started' }))
+      }
+    }`)
+    // Inject the same mock on reload so it runs before the app mounts
+    await app.page('Page.addScriptToEvaluateOnNewDocument', {
+      source: `localStorage.setItem('watchlist', JSON.stringify({ pinned: [], recents: ['TSLA', 'AMD'] }));
+      window.statusCalls = [];
+      window.allRequests = [];
+      window.tslaStatus = 'training';
+      window.fetch = async (address) => {
+        const { pathname: path, searchParams } = new URL(address);
+        const ticker = searchParams.get('ticker');
+        window.allRequests.push(path + ' ' + ticker);
+        if (path === '/status') {
+          window.statusCalls.push(ticker);
+          return new Response(JSON.stringify(ticker === 'TSLA'
+            ? { status: window.tslaStatus, progress: 40 }
+            : { status: 'idle', progress: 0 }));
+        }
+        return new Response(JSON.stringify(path === '/predict' ? ${JSON.stringify(PREDICTION)} : { status: 'started' }));
+      };`,
+    })
+    await app.evaluate(`void (window.old = true)`)
+    await app.page('Page.reload')
+    await app.waitFor(`!window.old && !!document.querySelector('main input')`, 'the page did not reload')
+    await app.waitFor(`window.statusCalls.includes('TSLA')`, 'did not check TSLA status on reload')
+    assert.deepEqual(
+      await app.evaluate(`window.allRequests.filter((r) => !r.startsWith('/status '))`),
+      [],
+      'reloading must not call /predict or /train',
+    )
+
+    const load = async (ticker) => {
+      await app.type(ticker)
+      await app.press('Load')
+      await app.waitFor(`${CHIPS}.includes('${ticker}')`, `${ticker} did not load`)
+    }
+    for (const ticker of ['IBM', 'KO', 'PEP']) await load(ticker)
+    await chipsAre(app, 'PEP KO IBM TSLA')
+
+    // Unpinning adds to the same part of the list
+    await tap(app, 'Pin KO')
+    await load('GE')
+    await tap(app, 'Unpin KO')
+    await chipsAre(app, 'KO GE PEP TSLA')
+
+    // Once it has ended, it makes room like any other
+    await app.evaluate(`void (window.tslaStatus = 'complete')`)
+    await new Promise((r) => setTimeout(r, 3000)) // the page asks every 2 seconds
+    await load('CAT')
+    await chipsAre(app, 'CAT KO GE')
+    assert.equal(
+      await app.evaluate(`window.allRequests.some((r) => r === '/predict TSLA' || r.startsWith('/train '))`),
+      false,
+      'must never download TSLA prices or launch training',
+    )
+  })
+
   test('a ticker whose training is refused after another was opened does not join the watchlist', async (t) => {
     const app = await open(t, 390)
     await SCREENS.untrained(app)

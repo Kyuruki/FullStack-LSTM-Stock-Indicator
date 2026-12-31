@@ -1,5 +1,5 @@
 // frontend/src/pages/DashboardPage.jsx
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLSTMApi } from '../hooks/useLSTMApi'
 import { useWatchlist } from '../hooks/useWatchlist'
 import TickerBar from '../components/TickerBar'
@@ -16,10 +16,17 @@ import { priceDecimals } from '../utils/priceDecimals'
 export default function DashboardPage() {
   const {
     data, status, progress, apiError,
-    currentTicker, unreadable, retraining, loadTicker, trainTicker, isTraining,
+    currentTicker, unreadable, retraining, loadTicker, trainTicker, isTraining, checkTraining,
   } = useLSTMApi()
 
   const { items, addRecent, pin, unpin, remove } = useWatchlist(isTraining)
+
+  // Restore active training state for recent watchlist tickers after a reload
+  // using /status only (no price downloads or new training).
+  useEffect(() => {
+    const recents = items.filter((item) => !item.pinned).map((item) => item.ticker)
+    if (recents.length) checkTraining?.(recents)
+  }, [])
 
   const handleLoad = useCallback(async (ticker) => {
     const ok = await loadTicker(ticker)

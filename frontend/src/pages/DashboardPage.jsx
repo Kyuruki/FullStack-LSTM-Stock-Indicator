@@ -108,6 +108,7 @@ export default function DashboardPage() {
           inputRef={inputRef}
           centered={idle}
           demo={IS_DEMO}
+          placeholder={IS_DEMO ? DEMO_SAMPLES[0].ticker : undefined}
         />
         {IS_DEMO && idle && (
           <div style={{ marginTop: 20 }}>

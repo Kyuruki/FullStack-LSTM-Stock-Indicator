@@ -6,7 +6,7 @@ import { ignoreHeldEnter } from '../utils/ignoreHeldEnter'
  * `trainsOther` is true when Train Model would train the one in the box, and the page says so.
  */
 export default function TickerBar({
-  ticker, setTicker, currentTicker, onLoad, onTrain, status, retraining, trainsOther, inputRef, centered = false, demo = false,
+  ticker, setTicker, currentTicker, onLoad, onTrain, status, retraining, trainsOther, inputRef, centered = false, demo = false, placeholder = '^GSPC',
 }) {
   const typed = ticker.trim().toUpperCase()
 
@@ -59,7 +59,7 @@ export default function TickerBar({
           type="text"
           value={ticker}
           onChange={(e) => setTicker(e.target.value)}
-          placeholder="^GSPC"
+          placeholder={placeholder}
           aria-label="Ticker"
           readOnly={isTraining}
           className="input-editorial"

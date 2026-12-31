@@ -1,7 +1,7 @@
 // Builds the frontend with VITE_DEMO=1, serves it with vite preview, and checks the
 // demo experience in an installed Chrome or Edge (headless) at 390px and 1280px wide.
 // Run from frontend/: node --test tests/demo.test.mjs
-// Set SAVE_SCREENSHOTS=1 to save screenshots for visual review.
+// Set SCREENSHOT_DIR to a folder to save screenshots for visual review.
 import { describe, test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -15,7 +15,6 @@ import { build, preview } from 'vite'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const BANNER = 'Demo with made-up sample data. Not real prices, not investment advice.'
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR
-  || 'E:/T3Code/_worktrees/FullStack-LSTM-Stock-Indicator/screenshots-2026-12-31-demo'
 
 const BROWSERS = [
   process.env.CHROME_PATH,
@@ -169,7 +168,8 @@ async function openPage(t, width) {
     assert.equal(result.scrollWidth, result.clientWidth, `sideways scroll on ${view} at ${width}px`)
   }
   const shot = async (name) => {
-    if (process.env.SAVE_SCREENSHOTS !== '1') return
+    if (!SCREENSHOT_DIR) return
+    await new Promise((resolve) => setTimeout(resolve, 2500)) // the page fades in and the charts draw themselves
     mkdirSync(SCREENSHOT_DIR, { recursive: true })
     const { data } = await page('Page.captureScreenshot', { format: 'png' })
     writeFileSync(join(SCREENSHOT_DIR, `${name}-${width}.png`), Buffer.from(data, 'base64'))
@@ -189,6 +189,7 @@ describe('demo site', () => {
 
       // Start page
       await app.checkBanner('start page')
+      assert.equal(await app.evaluate(`document.querySelector('main input').placeholder`), 'DEMO1')
       await app.shot('start')
 
       // Load each sample by its start-page button (go back home via StockSignal link between samples)

@@ -1338,8 +1338,29 @@ test('a lost answer to /train is not asked about after leaving the page', async 
 
 const IDLE = { shown: null, status: 'idle', apiError: null, currentTicker: null }
 
+/** Starts the checks and lets their requests be sent. */
+function checkTraining(tickers) {
+  api.checkTraining(tickers)
+  mock.timers.tick(1)
+}
+
+for (const [name, end, after] of [
+  ['the page is left', () => leave(), false],
+  ['a training of it is started', () => { api.trainTicker('A') }, true],
+]) {
+  test(`a ticker counts as training before its check is sent, which never happens if ${name}`, () => {
+    api.checkTraining(['A'])
+    assert.equal(api.isTraining('A'), true)
+    assert.deepEqual(requests, [])
+    end()
+    assert.equal(api.isTraining('A'), after)
+    mock.timers.tick(1)
+    assert.equal(requests.some((r) => r.path === '/status?ticker=A'), false)
+  })
+}
+
 test('checkTraining restores isTraining for a recent ticker without calling /predict or /train, and stops when it completes', async () => {
-  api.checkTraining(['A', 'B'])
+  checkTraining(['A', 'B'])
   assert.deepEqual(requests.map((r) => r.path).sort(), ['/status?ticker=A', '/status?ticker=B'])
   await reply('/status?ticker=A', running(40))
   await reply('/status?ticker=B', { status: 'idle', progress: 0 })
@@ -1365,7 +1386,7 @@ for (const [name, answerCheck] of [
   ['unexpected reply', () => reply('/status?ticker=A', null)],
 ]) {
   test(`checkTraining does not retry, poll, or show an error when /status is ${name}`, async () => {
-    api.checkTraining(['A'])
+    checkTraining(['A'])
     await answerCheck()
     assert.equal(api.isTraining('A'), false)
     assert.deepEqual(screen(), IDLE)
@@ -1374,17 +1395,17 @@ for (const [name, answerCheck] of [
 }
 
 test('checkTraining deduplicates tickers and skips ones already followed or checked', async () => {
-  api.checkTraining(['A', 'A', 'B'])
-  api.checkTraining(['A', 'B'])
+  checkTraining(['A', 'A', 'B'])
+  checkTraining(['A', 'B'])
   assert.deepEqual(requests.map((r) => r.path).sort(), ['/status?ticker=A', '/status?ticker=B'])
   await reply('/status?ticker=A', running(20))
   await reply('/status?ticker=B', { status: 'idle', progress: 0 })
-  api.checkTraining(['A'])
+  checkTraining(['A'])
   assert.deepEqual(requests, [])
 })
 
 test('reopening a ticker found training by checkTraining reuses its live progress', async () => {
-  api.checkTraining(['A', 'B'])
+  checkTraining(['A', 'B'])
   await reply('/status?ticker=A', running(35))
   await reply('/status?ticker=B', running(55))
   api.loadTicker('A')
@@ -1406,7 +1427,7 @@ for (const [name, finish, apiError] of [
   ['loses its connection', async () => { for (let i = 0; i < 3; i++) await failPoll('A') }, LOST.apiError],
 ]) {
   test(`a training found by checkTraining that ${name} while idle stops protection and says so when opened`, async () => {
-    api.checkTraining(['A'])
+    checkTraining(['A'])
     await reply('/status?ticker=A', running(20))
     assert.equal(api.isTraining('A'), true)
     await finish()
@@ -1419,7 +1440,7 @@ for (const [name, finish, apiError] of [
 }
 
 test('a checkTraining reply in flight is dropped when trainTicker starts the same ticker', async () => {
-  api.checkTraining(['A'])
+  checkTraining(['A'])
   const stale = pending('/status?ticker=A')
   await startTraining('A')
   await answer(stale, running(90))
@@ -1429,7 +1450,7 @@ test('a checkTraining reply in flight is dropped when trainTicker starts the sam
 })
 
 test('leaving the page aborts in-flight checkTraining requests and stops polling', async () => {
-  api.checkTraining(['A', 'B'])
+  checkTraining(['A', 'B'])
   await reply('/status?ticker=A', running(30))
   leave()
   assert.equal(api.isTraining('A'), false)
@@ -1444,7 +1465,7 @@ for (const [name, settleCheck] of [
   ['is ended by leaving the page', leave],
 ]) {
   test(`a ticker counts as training while its reload check waits, until that ${name}`, async () => {
-    api.checkTraining(['A'])
+    checkTraining(['A'])
     assert.equal(api.isTraining('A'), true)
     assert.equal(api.isTraining('B'), false)
     await settleCheck()
@@ -1459,7 +1480,7 @@ for (const [name, results] of [
   ['retraining', scores('A', 5)],
 ]) {
   test(`a late reload check does not bring back a ${name} that /predict found and that has ended`, async () => {
-    api.checkTraining(['A'])
+    checkTraining(['A'])
     const stale = pending('/status?ticker=A')
     api.loadTicker('A')
     await reply('/predict?ticker=A', { ...results, training_progress: 80 })
@@ -1478,7 +1499,7 @@ for (const [name, results, answerQuestion] of [
   ['no model and no training', { status: 'untrained' }, () => reply('/status?ticker=A', { status: 'idle' })],
 ]) {
   test(`a late reload check does not start polling after /predict found ${name}`, async () => {
-    api.checkTraining(['A'])
+    checkTraining(['A'])
     const stale = pending('/status?ticker=A')
     api.loadTicker('A')
     await reply('/predict?ticker=A', results)
@@ -1492,7 +1513,7 @@ for (const [name, results, answerQuestion] of [
 }
 
 test('a reload check still counts when opening its ticker fails', async () => {
-  api.checkTraining(['A'])
+  checkTraining(['A'])
   api.loadTicker('A')
   await fail('/predict?ticker=A')
   assert.equal(api.isTraining('A'), true)

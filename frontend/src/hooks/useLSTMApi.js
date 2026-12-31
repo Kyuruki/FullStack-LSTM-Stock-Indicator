@@ -96,7 +96,7 @@ export function useLSTMApi() {
   const missedRef      = useRef(new Map())
   // Ends the question about a training started elsewhere, once nobody waits for its answer
   const questionRef    = useRef(null)
-  // In-flight one-shot status checks for recent tickers after a reload
+  // One-shot status checks for recent tickers after a reload, until they are answered
   const checksRef      = useRef(new Map())
   const { requestPermission, notify } = useNotification()
 
@@ -108,7 +108,9 @@ export function useLSTMApi() {
 
   /** Ends the check of this ticker after a reload, once something newer is known about it. */
   function dropCheck(ticker) {
-    checksRef.current.get(ticker)?.controller.abort()
+    const check = checksRef.current.get(ticker)
+    clearTimeout(check?.timer)
+    check?.controller.abort()
     checksRef.current.delete(ticker)
   }
 
@@ -374,26 +376,30 @@ export function useLSTMApi() {
     [loadTicker, requestPermission],
   )
 
-  /** Checks /status once per ticker to resume following trainings after a reload. */
+  /**
+   * Checks /status once per ticker to resume following trainings after a reload.
+   * The tickers count as training right away, but the requests wait for a timer, so that Strict
+   * Mode, which mounts twice in a row during development, ends the first round before it is sent.
+   */
   const checkTraining = useCallback((tickers) => {
     for (const ticker of new Set(tickers)) {
       if (trainingsRef.current.has(ticker) || checksRef.current.has(ticker)) continue
       const controller = new AbortController()
       const check = { controller }
       checksRef.current.set(ticker, check)
-      const signal = timeLimit(REPLY_LIMIT, controller)
-      fetchStatus(ticker, signal)
-        .then((state) => {
+      check.timer = setTimeout(async () => {
+        try {
+          const state = await fetchStatus(ticker, timeLimit(REPLY_LIMIT, controller))
           if (checksRef.current.get(ticker) !== check) return
           checksRef.current.delete(ticker)
           if (state.status !== 'training' || trainingsRef.current.has(ticker)) return
           const training = { ticker, progress: state.progress ?? 0 }
           trainingsRef.current.set(ticker, training)
           followTraining(training)
-        })
-        .catch(() => {
+        } catch {
           if (checksRef.current.get(ticker) === check) checksRef.current.delete(ticker)
-        })
+        }
+      }, 0)
     }
   }, [])
 

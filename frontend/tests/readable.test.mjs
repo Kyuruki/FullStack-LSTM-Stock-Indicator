@@ -1002,7 +1002,7 @@ describe('dashboard', { concurrency: 4 }, () => {
   })
 
   // Reloads with made-up /status replies that wait until `window.answerStatus[ticker](reply)`
-  const reloadHoldingStatus = async (app) => {
+  const reloadHoldingStatus = async (app, ready = 'window.statusCalls?.length >= 3') => {
     await app.page('Page.addScriptToEvaluateOnNewDocument', {
       source: `{
         const answerOthers = window.fetch
@@ -1022,7 +1022,7 @@ describe('dashboard', { concurrency: 4 }, () => {
     })
     await app.evaluate(`void (window.old = true)`)
     await app.page('Page.reload')
-    await app.waitFor(`!window.old && window.statusCalls?.length >= 3`, 'the recent tickers were not checked')
+    await app.waitFor(`!window.old && !!(${ready})`, 'the page did not reload and check the recent tickers')
   }
 
   for (const [reply, expected] of [
@@ -1046,6 +1046,32 @@ describe('dashboard', { concurrency: 4 }, () => {
       await chipsAre(app, expected)
     })
   }
+
+  test('a recent ticker stays when another is unpinned after a reload before its check is sent', async (t) => {
+    const app = await open(t, 390, 'dark', { pinned: ['AAPL'], recents: ['AMD', 'MSFT', 'TSLA'] })
+    // Holds every timer without a delay until `window.runTimers()`
+    await app.page('Page.addScriptToEvaluateOnNewDocument', {
+      source: `{
+        const { setTimeout: start, clearTimeout: stop } = window
+        const held = new Map()
+        let lastId = 0
+        window.setTimeout = (callback, delay, ...rest) => {
+          if (delay) return start(callback, delay, ...rest)
+          held.set(--lastId, callback)
+          return lastId
+        }
+        window.clearTimeout = (id) => { if (!held.delete(id)) stop(id) }
+        window.runTimers = () => { for (const [id, callback] of held) { held.delete(id); callback() } }
+      }`,
+    })
+    await reloadHoldingStatus(app, `document.querySelector('[aria-label="Unpin AAPL"]')`)
+    await app.evaluate(`document.querySelector('[aria-label="Unpin AAPL"]').click()`)
+    await app.waitFor(`!document.querySelector('[aria-label="Unpin AAPL"]')`, 'AAPL was not unpinned')
+    assert.deepEqual(await app.evaluate(`window.statusCalls`), [], 'the checks were sent too early for this test')
+    await chipsAre(app, 'AAPL AMD MSFT TSLA')
+    await app.evaluate(`window.runTimers()`)
+    assert.deepEqual(await app.evaluate(`window.statusCalls`), ['AMD', 'MSFT', 'TSLA'])
+  })
 
   test('each recent ticker is checked only once after a reload, also in React\'s Strict Mode', async (t) => {
     const app = await open(t, 390, 'dark', { pinned: ['AAPL'], recents: ['AMD', 'MSFT', 'TSLA'] })
